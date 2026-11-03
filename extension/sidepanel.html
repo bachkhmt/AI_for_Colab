@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Codex for Colab</title>
+  <link rel="stylesheet" href="sidepanel.css">
+</head>
+<body>
+  <header class="topbar">
+    <h1 class="brand">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="M3 9h18m-11 3-2 2 2 2m4-4 2 2-2 2"/></svg>
+      <span>Codex <span class="brand-context">for Colab</span></span>
+    </h1>
+    <div class="top-actions">
+      <button id="new-chat" class="icon-button" title="Chat mới" aria-label="Tạo chat mới"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+      <button id="settings-toggle" class="icon-button" title="Thiết lập" aria-label="Thiết lập" aria-controls="settings" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h4m4 0h8M4 17h9m4 0h3"/><circle cx="10" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></svg></button>
+    </div>
+  </header>
+  <section id="settings" class="settings" hidden>
+    <strong>Kết nối trên máy bạn</strong>
+    <p>Chạy <code>Start Codex Sidebar.cmd</code> trong thư mục dự án. Bridge dùng phiên đăng nhập Codex hiện có.</p>
+    <button id="reconnect" class="secondary">Kết nối lại</button>
+    <button id="colab-permissions" class="secondary">Quyền kết nối Colab</button>
+    <p>Chat được lưu trên máy này, riêng cho từng notebook.</p>
+  </section>
+  <div class="chat-sheet">
+    <section class="notebook-card" aria-label="Notebook hiện tại">
+      <svg class="notebook-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4h11v16H8a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3Zm0 0v16m3-11h5m-5 4h5"/></svg>
+      <div class="notebook-info">
+        <strong id="notebook-title">Mở một notebook Colab</strong>
+        <div class="notebook-status"><span id="notebook-dot" class="status-dot" aria-hidden="true"></span><span id="notebook-state">Chọn notebook để bắt đầu</span></div>
+      </div>
+      <button id="connect-notebook" class="secondary" title="Colab có thể tải lại notebook để kết nối" disabled>Kết nối notebook</button>
+    </section>
+    <div id="error" class="error-banner" role="alert" hidden><span id="error-text"></span><button id="dismiss-error" aria-label="Đóng thông báo">×</button></div>
+    <main id="conversation" aria-label="Cuộc trò chuyện">
+      <section id="welcome" class="welcome">
+        <h2>Hỏi về notebook</h2>
+        <p>Chọn một gợi ý hoặc nhập câu hỏi bên dưới.</p>
+        <div class="suggestions">
+          <button data-prompt="Đọc notebook hiện tại và tóm tắt luồng xử lý. Chưa chạy cell nào.">Tóm tắt notebook</button>
+          <button data-prompt="Đọc notebook và tìm các lỗi tiềm ẩn. Đề xuất cách sửa, chưa thay đổi hay chạy cell nào.">Tìm lỗi trong code</button>
+          <button data-prompt="Giúp tôi thêm phần trực quan hóa dữ liệu vào notebook. Đọc các cell hiện có trước và hỏi nếu thiếu thông tin. Chưa chạy cell nào.">Trực quan hóa dữ liệu</button>
+        </div>
+      </section>
+      <div id="messages" role="log" aria-live="polite" aria-relevant="additions"></div>
+    </main>
+    <footer class="composer-area">
+      <form id="chat-form" class="composer">
+        <input id="file-picker" type="file" multiple hidden>
+        <ul id="attachments" class="attachment-list" aria-label="File đính kèm" hidden></ul>
+        <textarea id="prompt" rows="2" placeholder="Nhắn cho Codex…" aria-label="Tin nhắn cho Codex" maxlength="60000"></textarea>
+        <div class="composer-bottom">
+          <button id="attach" type="button" class="icon-button" aria-label="Đính kèm file" title="Đính kèm file · Tối đa 5 file, tổng 10 MB"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+          <button id="model-toggle" class="model-toggle" type="button" aria-controls="model-settings" aria-expanded="false">
+            <span id="model-name">Model mặc định</span><span id="effort-name" hidden></span>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>
+          </button>
+          <div id="model-settings" class="model-settings" role="group" aria-label="Model và effort" hidden>
+            <div class="model-settings-header">
+              <svg class="effort-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m13 2-9 12h7l-1 8 10-12h-7l1-8"/></svg>
+              <strong id="effort-heading">Model</strong>
+              <select id="model" aria-label="Model Codex"><option value="">Model mặc định</option></select>
+              <button id="effort-reset" type="button" class="icon-button" aria-label="Khôi phục effort mặc định" title="Khôi phục effort mặc định" hidden>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11a8 8 0 1 1 2 6m-2-6V5m0 6h6"/></svg>
+              </button>
+            </div>
+            <div id="effort-scale" class="effort-scale" hidden>
+              <div id="effort-marks" class="effort-marks" aria-hidden="true"></div>
+              <input id="effort" type="range" min="0" max="0" value="0" step="1" aria-label="Mức effort">
+            </div>
+          </div>
+          <button id="stop" type="button" class="secondary" hidden>Dừng</button>
+          <button id="send" type="submit" class="send-button" aria-label="Gửi tin nhắn" title="Gửi tin nhắn" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg></button>
+        </div>
+      </form>
+      <div class="composer-meta">
+        <div id="activity" class="activity" role="status"><span class="activity-dot" aria-hidden="true"></span><span id="activity-text">Sẵn sàng</span></div>
+        <label class="execution-control" title="Cho phép Codex chạy cell theo yêu cầu của bạn"><input id="allow-execution" type="checkbox" role="switch"><span class="toggle-track" aria-hidden="true"></span><span>Cho phép chạy cell</span></label>
+      </div>
+    </footer>
+  </div>
+  <footer class="connection-status"><span id="bridge-status" class="badge"><i aria-hidden="true"></i>Đang nối</span><span id="account-status">Codex local</span></footer>
+  <script src="local-config.js"></script>
+  <script src="vendor/highlightjs/highlight.min.js"></script>
+  <script type="module" src="sidepanel.js"></script>
+</body>
+</html>

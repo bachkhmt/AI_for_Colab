@@ -1,0 +1,26 @@
+{
+  "name": "colab-codex-sidebar",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "setup": "node scripts/setup.mjs",
+    "start": "node bridge/server.mjs",
+    "test": "node --test tests/*.test.mjs",
+    "test:live": "node scripts/smoke-live.mjs",
+    "test:ui": "node scripts/smoke-ui.mjs",
+    "test:colab": "node scripts/smoke-colab.mjs",
+    "package": "node scripts/package.mjs"
+  },
+  "dependencies": {
+    "pdfjs-dist": "6.5.438",
+    "ws": "^8.18.3",
+    "yauzl": "3.4.0"
+  },
+  "devDependencies": {
+    "playwright": "^1.56.1"
+  }
+}

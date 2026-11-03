@@ -1,0 +1,428 @@
+import { BridgeClient } from './bridge-client.js';
+import { renderMarkdown } from './render.js';
+import { acceptedExtensions, attachmentKind, MAX_FILES, MAX_FILE_BYTES } from './attachment-formats.js';
+
+const $ = id => document.getElementById(id);
+let client, session, notebook, bindSequence = 0, reconnectTimer, connecting = false;
+let attachments = [];
+let sending = false;
+let models = [];
+let pendingModel;
+let pendingEffort;
+let effortOptions = [];
+const rendered = new Map();
+const config = window.COLAB_CODEX_CONFIG;
+
+function identity(url) {
+  try { const value = new URL(url); return value.origin === 'https://colab.research.google.com' && /^\/(drive|github|gist|notebooks)\/.+/.test(value.pathname) ? value.origin + value.pathname : null; } catch { return null; }
+}
+function error(message) { $('error-text').textContent = message; $('error').hidden = false; }
+function activity(message) { $('activity-text').textContent = message; }
+function renderEffort() {
+  const slider = $('effort');
+  const current = effortOptions[Number(slider.value)];
+  const label = current?.label || '';
+  const modelName = $('model').selectedOptions[0].textContent;
+  $('model-name').textContent = modelName;
+  $('effort-name').textContent = label;
+  $('effort-name').hidden = !current;
+  $('effort-heading').textContent = label || 'Model';
+  $('model-toggle').title = current ? modelName + ' · ' + label : modelName;
+  slider.setAttribute('aria-valuetext', label);
+  slider.title = current?.description || label;
+  const progress = effortOptions.length > 1 ? Number(slider.value) / (effortOptions.length - 1) : 0;
+  $('effort-scale').style.setProperty('--effort-fill', `calc(${progress * 100}% + ${12 - progress * 24}px)`);
+}
+
+function updateEffortPicker() {
+  const slider = $('effort');
+  const model = models.find(entry => entry.value === $('model').value);
+  effortOptions = (model?.efforts || []).map(option => ({
+    ...option,
+    label: option.reasoningEffort === 'xhigh' ? 'Extra High' :
+      option.reasoningEffort.replace(/[-_]/g, ' ').replace(/\b\w/g, letter => letter.toUpperCase()),
+  }));
+  const saved = pendingEffort?.model === model?.value ? pendingEffort?.value :
+    model?.value === session?.model ? session?.effort : undefined;
+  const savedIndex = effortOptions.findIndex(option => option.reasoningEffort === saved);
+  const defaultIndex = effortOptions.findIndex(option => option.reasoningEffort === model?.defaultEffort);
+  slider.max = Math.max(0, effortOptions.length - 1);
+  slider.value = savedIndex < 0 ? Math.max(0, defaultIndex) : savedIndex;
+  slider.disabled = effortOptions.length < 2;
+  $('effort-scale').hidden = effortOptions.length < 2;
+  $('effort-reset').hidden = defaultIndex < 0 || effortOptions.length < 2;
+  $('effort-marks').replaceChildren(...effortOptions.map(() => document.createElement('span')));
+  renderEffort();
+}
+
+function updateModelPicker() {
+  const picker = $('model');
+  const defaultModel = models.find(model => model.isDefault);
+  const selected = pendingModel ?? (session?.model || defaultModel?.value || '');
+  const options = models.map(model => new Option(model.label, model.value));
+  if (!models.some(model => model.value === selected)) {
+    options.unshift(new Option(selected || 'Model mặc định', selected));
+  }
+  picker.replaceChildren(...options);
+  picker.value = selected;
+  picker.title = picker.selectedOptions[0].textContent;
+  updateEffortPicker();
+}
+
+function bridgeStatus(online) {
+  $('bridge-status').classList.toggle('online', online);
+  $('bridge-status').lastChild.textContent = online ? 'Local' : 'Offline';
+  updateControls();
+}
+function updateControls() {
+  const ready = client?.connected && notebook && session?.key === notebook.key;
+  $('send').disabled = !ready || sending || session?.busy || (!$('prompt').value.trim() && !attachments.length);
+  $('send').hidden = !!session?.busy;
+  $('stop').hidden = !session?.busy;
+  $('connect-notebook').disabled = !ready || connecting || session?.busy;
+  $('new-chat').disabled = !ready || sending || session?.busy;
+  $('attach').disabled = sending;
+  $('allow-execution').disabled = !ready;
+  $('activity').classList.toggle('busy', !!session?.busy || connecting);
+}
+
+function fileChip(file) {
+  const chip = document.createElement('li');
+  chip.className = 'attachment-chip';
+  const name = document.createElement('span');
+  name.textContent = file.name;
+  name.title = file.name;
+  chip.append(name);
+  return chip;
+}
+
+function renderAttachments() {
+  const list = $('attachments');
+  list.hidden = attachments.length === 0;
+  list.replaceChildren(...attachments.map((file, index) => {
+    const chip = fileChip(file);
+    const remove = document.createElement('button');
+    remove.type = 'button';
+    remove.textContent = '×';
+    remove.setAttribute('aria-label', 'Gỡ ' + file.name);
+    remove.addEventListener('click', () => {
+      attachments.splice(index, 1);
+      renderAttachments();
+      (list.querySelectorAll('button')[index] || $('attach')).focus();
+    });
+    chip.append(remove);
+    return chip;
+  }));
+  updateControls();
+}
+
+function addFiles(files) {
+  if (sending || !files.length) return;
+  $('error').hidden = true;
+  const rejected = [];
+  let total = attachments.reduce((sum, file) => sum + file.size, 0);
+  for (const file of files) {
+    if (attachments.some(item => item.name === file.name && item.size === file.size && item.lastModified === file.lastModified)) continue;
+    if (!attachmentKind(file.name) || !file.size) {
+      rejected.push(file.name + (file.size ? ' có định dạng chưa được hỗ trợ.' : ' là file rỗng.'));
+      continue;
+    }
+    if (attachments.length >= MAX_FILES || total + file.size > MAX_FILE_BYTES) {
+      rejected.push('Tối đa 5 file và tổng dung lượng 10 MB cho mỗi tin nhắn.');
+      break;
+    }
+    attachments.push(file);
+    total += file.size;
+  }
+  renderAttachments();
+  if (rejected.length) error(rejected.join(' '));
+}
+
+function encodeFile(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve({ name: file.name, base64: reader.result.split(',', 2)[1] });
+    reader.onerror = () => reject(new Error('Không đọc được ' + file.name + '.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+function renderMessage(message) {
+  let container = rendered.get(message.id);
+  if (!container) {
+    container = document.createElement('article'); container.className = 'message ' + message.role;
+    const header = document.createElement('div'); header.className = 'message-header';
+    header.textContent = message.role === 'user' ? 'Bạn' : 'Codex';
+    const body = document.createElement('div'); body.className = 'message-body';
+    container.append(header);
+    if (message.attachments?.length) {
+      const list = document.createElement('ul');
+      list.className = 'attachment-list message-files';
+      list.setAttribute('aria-label', 'File đã gửi');
+      list.append(...message.attachments.map(fileChip));
+      container.append(list);
+    }
+    container.append(body);
+    $('messages').append(container);
+    rendered.set(message.id, container);
+  }
+  container.classList.toggle('failed', !!message.failed);
+  renderMarkdown(container.querySelector('.message-body'), message.text);
+}
+
+function renderSession(next) {
+  const same = session?.key === next.key;
+  const modelChanged = session?.model !== next.model || session?.effort !== next.effort;
+  const conversation = $('conversation');
+  const nearBottom = conversation.scrollHeight - conversation.scrollTop - conversation.clientHeight < 90;
+  if (!same) { rendered.clear(); $('messages').replaceChildren(); }
+  session = next;
+  if (pendingModel === next.model) pendingModel = undefined;
+  if (pendingEffort?.model === next.model && pendingEffort?.value === next.effort) pendingEffort = undefined;
+  const ids = new Set(next.messages.map(message => message.id));
+  for (const [id, element] of rendered) if (!ids.has(id)) { element.remove(); rendered.delete(id); }
+  for (const message of next.messages) renderMessage(message);
+  $('welcome').hidden = next.messages.length > 0;
+  $('notebook-title').textContent = next.title.replace(/ - Colab$/, '');
+  $('notebook-state').textContent = next.connected ? 'Đã kết nối' : 'Chưa kết nối';
+  $('notebook-dot').classList.toggle('online', next.connected);
+  $('connect-notebook').textContent = next.connected ? 'Kết nối lại' : 'Kết nối notebook';
+  $('allow-execution').checked = next.allowExecution;
+  if (!same || modelChanged) updateModelPicker();
+  updateControls();
+  if (!next.messages.length) conversation.scrollTop = 0;
+  else if (!same || nearBottom) conversation.scrollTop = conversation.scrollHeight;
+}
+
+async function bindActiveTab() {
+  const sequence = ++bindSequence;
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (sequence !== bindSequence) return;
+  const key = identity(tab?.url);
+  const previousKey = notebook?.key;
+  if (previousKey && previousKey !== key) {
+    $('prompt').value = '';
+    attachments = [];
+    pendingModel = undefined;
+    pendingEffort = undefined;
+    renderAttachments();
+  }
+  if (!key) {
+    if (client?.connected && notebook) client.request('unbind').catch(() => {});
+    notebook = null; session = null; rendered.clear(); $('messages').replaceChildren(); $('welcome').hidden = false;
+    updateModelPicker();
+    $('notebook-title').textContent = 'Mở một notebook Colab'; $('notebook-state').textContent = 'Chọn notebook để bắt đầu'; $('notebook-dot').classList.remove('online'); updateControls(); return;
+  }
+  notebook = { key, url: tab.url, title: tab.title || 'Colab notebook', tabId: tab.id };
+  $('notebook-title').textContent = notebook.title.replace(/ - Colab$/, '');
+  if (previousKey !== key) {
+    session = null;
+    updateModelPicker();
+  }
+  updateControls();
+  if (client?.connected) {
+    try {
+      const next = await client.request('bind', { url: notebook.url, title: notebook.title });
+      if (sequence !== bindSequence) return;
+      renderSession(next); activity(next.busy ? 'Codex đang làm việc…' : 'Sẵn sàng');
+    } catch (err) { error(err.message); }
+  }
+}
+
+async function openColabConnection(event) {
+  if (!notebook || event.key !== notebook.key) return;
+  const target = new URL(event.url);
+  if (identity(target.href) !== notebook.key || !new URLSearchParams(target.hash.slice(1)).has('mcpProxyToken')) throw new Error('Kết nối notebook không hợp lệ.');
+  const tab = await chrome.tabs.get(notebook.tabId);
+  if (identity(tab.url) !== notebook.key) throw new Error('Tab đã đổi notebook. Bấm Kết nối notebook lại.');
+  await chrome.tabs.update(notebook.tabId, { url: target.href });
+  activity('Chấp nhận yêu cầu kết nối MCP trong Colab nếu xuất hiện…');
+}
+
+async function connectBridge() {
+  clearTimeout(reconnectTimer);
+  client?.close();
+  if (!config?.token) { error('Chưa thiết lập bridge. Chạy npm run setup trong thư mục dự án rồi tải lại extension.'); bridgeStatus(false); return; }
+  const current = new BridgeClient(config); client = current;
+  current.addEventListener('disconnected', event => {
+    if (client !== current) return;
+    bridgeStatus(false);
+    activity(event.detail.code === 1008 ? 'Pairing key không hợp lệ. Chạy setup và tải lại extension.' : 'Bridge chưa chạy · Mở Start Codex Sidebar.cmd');
+    if (event.detail.code !== 1008) reconnectTimer = setTimeout(connectBridge, 5000);
+  });
+  current.addEventListener('event', async ({ detail: event }) => {
+    if (client !== current || event.key !== notebook?.key) return;
+    if (event.type === 'state') renderSession(event.session);
+    else if (event.type === 'delta') {
+      if (!session) return;
+      const conversation = $('conversation');
+      const nearBottom = conversation.scrollHeight - conversation.scrollTop - conversation.clientHeight < 90;
+      let message = session.messages.find(item => item.id === event.id);
+      if (!message) { message = { id: event.id, role: 'assistant', text: '' }; session.messages.push(message); }
+      message.text += event.delta; renderMessage(message); $('welcome').hidden = true;
+      if (nearBottom) conversation.scrollTop = conversation.scrollHeight;
+    } else if (event.type === 'activity') activity(event.message);
+    else if (event.type === 'error') error(event.message);
+    else if (event.type === 'colab/open') { try { await openColabConnection(event); } catch (err) { error(err.message); } }
+  });
+  try {
+    await current.connect();
+    if (client !== current) return;
+    bridgeStatus(true); $('error').hidden = true;
+    await bindActiveTab();
+    const results = await Promise.allSettled([current.request('account'), current.request('models')]);
+    if (client !== current) return;
+    const [accountResult, modelsResult] = results;
+    if (accountResult.status === 'fulfilled') {
+      const account = accountResult.value;
+      $('account-status').textContent = account.loggedIn ? `ChatGPT${account.plan ? ' · ' + account.plan[0].toUpperCase() + account.plan.slice(1) : ''}` : 'Chưa đăng nhập';
+      if (!account.loggedIn) error('Chạy codex login trên máy bạn rồi kết nối lại.');
+    } else error(accountResult.reason.message);
+    if (modelsResult.status === 'fulfilled') {
+      models = modelsResult.value.map(model => ({
+        value: model.model || model.id,
+        label: model.displayName || model.model || model.id,
+        isDefault: model.isDefault,
+        defaultEffort: model.defaultReasoningEffort,
+        efforts: (model.supportedReasoningEfforts || []).filter(item => item.reasoningEffort),
+      })).filter(model => model.value);
+      updateModelPicker();
+    }
+  } catch (err) {
+    if (client !== current) return;
+    bridgeStatus(false); activity(err.message);
+    reconnectTimer = setTimeout(connectBridge, 5000);
+  }
+}
+
+$('chat-form').addEventListener('submit', async event => {
+  event.preventDefault();
+  if ($('send').disabled) return;
+  const prompt = $('prompt');
+  const draft = prompt.value;
+  const key = notebook.key;
+  const connection = client;
+  const files = attachments;
+  const model = $('model').value;
+  const effort = effortOptions[Number($('effort').value)]?.reasoningEffort;
+  if (files.length && !connection.supportsAttachments) {
+    error('Khởi động lại bridge bằng Start Codex Sidebar.cmd để gửi file đính kèm.');
+    return;
+  }
+  sending = true;
+  $('error').hidden = true;
+  prompt.value = '';
+  attachments = [];
+  renderAttachments();
+  prompt.focus();
+  activity(files.length ? 'Đang gửi file…' : 'Codex đang làm việc…');
+  try {
+    const encoded = files.length ? await Promise.all(files.map(encodeFile)) : [];
+    if (notebook?.key !== key || client !== connection) throw new Error('Kết nối đã thay đổi. Hãy gửi lại tin nhắn.');
+    await connection.request('send', { text: draft.trim(), model, effort, notebookKey: key, attachments: encoded });
+  } catch (err) {
+    if (notebook?.key !== key) return;
+    error(err.message);
+    if (!prompt.value) prompt.value = draft;
+    attachments = files;
+  } finally {
+    sending = false;
+    renderAttachments();
+  }
+});
+$('prompt').addEventListener('input', updateControls);
+$('model').addEventListener('change', event => {
+  const picker = event.currentTarget;
+  pendingModel = picker.value;
+  pendingEffort = undefined;
+  picker.title = picker.selectedOptions[0].textContent;
+  updateEffortPicker();
+});
+function selectEffort() {
+  const current = effortOptions[Number($('effort').value)];
+  if (!current) return;
+  pendingEffort = { model: $('model').value, value: current.reasoningEffort };
+  renderEffort();
+}
+$('effort').addEventListener('input', selectEffort);
+$('effort-reset').addEventListener('click', () => {
+  const model = models.find(entry => entry.value === $('model').value);
+  const index = effortOptions.findIndex(option => option.reasoningEffort === model?.defaultEffort);
+  if (index < 0) return;
+  $('effort').value = index;
+  selectEffort();
+});
+function setModelSettingsOpen(open) {
+  $('model-settings').hidden = !open;
+  $('model-toggle').setAttribute('aria-expanded', String(open));
+}
+$('model-toggle').addEventListener('click', () => setModelSettingsOpen($('model-settings').hidden));
+function dismissModelSettings(event) {
+  if (!$('model-settings').hidden && !$('model-settings').contains(event.target) &&
+      !$('model-toggle').contains(event.target)) setModelSettingsOpen(false);
+}
+document.addEventListener('pointerdown', dismissModelSettings);
+document.addEventListener('focusin', dismissModelSettings);
+document.addEventListener('keydown', event => {
+  if (event.key !== 'Escape' || $('model-settings').hidden) return;
+  event.preventDefault();
+  setModelSettingsOpen(false);
+  $('model-toggle').focus();
+});
+$('file-picker').accept = acceptedExtensions.map(extension => '.' + extension).join(',');
+$('attach').addEventListener('click', () => $('file-picker').click());
+$('file-picker').addEventListener('change', event => {
+  addFiles(event.target.files);
+  event.target.value = '';
+  $('prompt').focus();
+});
+$('prompt').addEventListener('paste', event => {
+  if (event.clipboardData?.files.length) addFiles(event.clipboardData.files);
+});
+$('chat-form').addEventListener('dragover', event => {
+  if (event.dataTransfer?.types.includes('Files')) event.preventDefault();
+});
+$('chat-form').addEventListener('drop', event => {
+  if (!event.dataTransfer?.files.length) return;
+  event.preventDefault();
+  addFiles(event.dataTransfer.files);
+  $('prompt').focus();
+});
+$('prompt').addEventListener('keydown', event => { if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); if (!$('send').disabled) $('chat-form').requestSubmit(); } });
+$('connect-notebook').addEventListener('click', async () => {
+  connecting = true; updateControls(); $('error').hidden = true;
+  activity('Đang chuẩn bị kết nối notebook…');
+  try { await client.request('connect'); } catch (err) { error(err.message); }
+  finally { connecting = false; updateControls(); }
+});
+$('stop').addEventListener('click', async () => { try { await client.request('interrupt'); } catch (err) { error(err.message); } });
+$('new-chat').addEventListener('click', async () => { try { renderSession(await client.request('reset')); activity('Chat mới · Cùng notebook'); } catch (err) { error(err.message); } });
+$('allow-execution').addEventListener('change', async () => { try { await client.request('execution', { enabled: $('allow-execution').checked }); } catch (err) { $('allow-execution').checked = !!session?.allowExecution; error(err.message); } });
+$('settings-toggle').addEventListener('click', () => {
+  const settings = $('settings');
+  settings.hidden = !settings.hidden;
+  $('settings-toggle').setAttribute('aria-expanded', String(!settings.hidden));
+});
+$('reconnect').addEventListener('click', connectBridge);
+$('colab-permissions').addEventListener('click', () => chrome.tabs.create({ url: 'chrome://settings/content/siteDetails?site=https%3A%2F%2Fcolab.research.google.com' }));
+$('dismiss-error').addEventListener('click', () => { $('error').hidden = true; });
+for (const button of document.querySelectorAll('[data-prompt]')) {
+  button.addEventListener('click', () => {
+    const prompt = $('prompt');
+    prompt.focus();
+    prompt.select();
+    // Insert as a browser edit so Ctrl+Z can bring back the previous draft.
+    if (!document.execCommand('insertText', false, button.dataset.prompt)) {
+      prompt.setRangeText(button.dataset.prompt, 0, prompt.value.length, 'end');
+    }
+    updateControls();
+  });
+}
+chrome.tabs.onActivated.addListener(bindActiveTab);
+chrome.tabs.onUpdated.addListener((tabId, change) => { if (tabId === notebook?.tabId && (change.url || change.title || change.status === 'complete')) bindActiveTab(); });
+chrome.tabs.onRemoved.addListener(tabId => { if (tabId === notebook?.tabId) bindActiveTab(); });
+setInterval(async () => {
+  if (!client?.connected || !session || session.busy || connecting) return;
+  try { const next = await client.request('status', {}, 10_000); if (next.key === notebook?.key) renderSession(next); } catch { /* Next status or reconnect will recover. */ }
+}, 15_000);
+connectBridge();

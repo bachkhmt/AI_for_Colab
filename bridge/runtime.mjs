@@ -1,0 +1,345 @@
+import { spawn } from 'node:child_process';
+import { readFile, mkdir, writeFile, rename, readdir, stat } from 'node:fs/promises';
+import { homedir } from 'node:os';
+import path from 'node:path';
+import { EventEmitter } from 'node:events';
+import { JsonProcess } from './protocol.mjs';
+import { attachmentInput, decodeAttachments } from './attachments.mjs';
+import { colabConnectionUrl, notebookIdentity, notebookInstructions, dynamicTools, requiresExecution } from './policy.mjs';
+
+export const COLAB_PACKAGE = 'git+https://github.com/googlecolab/colab-mcp@b9ab3899e0f1fa493390b1fd6d54aa2e464ecdf1';
+
+export async function findExecutable(name) {
+  if (name === 'codex' && process.env.CODEX_BINARY) return process.env.CODEX_BINARY;
+  if (name === 'uvx' && process.env.UVX_BINARY) return process.env.UVX_BINARY;
+  if (process.platform === 'win32') {
+    const { execFile } = await import('node:child_process');
+    const candidates = await new Promise(resolve => execFile('where.exe', [name], { windowsHide: true }, (error, stdout) => resolve(error ? [] : stdout.trim().split(/\r?\n/))));
+    const executable = candidates.find(item => /\.exe$/i.test(item));
+    if (executable) return executable;
+    const local = process.env.LOCALAPPDATA || path.join(homedir(), 'AppData/Local');
+    const parent = name === 'codex' ? path.join(local, 'OpenAI/Codex/bin') : path.join(local, 'Programs/Python');
+    const subdirectories = await readdir(parent, { withFileTypes: true }).catch(() => []);
+    const paths = subdirectories.filter(item => item.isDirectory()).map(item =>
+      name === 'codex' ? path.join(parent, item.name, 'codex.exe') : path.join(parent, item.name, 'Scripts/uvx.exe'));
+    if (name === 'uvx') paths.push(path.join(homedir(), '.local/bin/uvx.exe'));
+    const found = (await Promise.all(paths.map(async file => ({ file, time: (await stat(file).catch(() => null))?.mtimeMs })))).filter(item => item.time);
+    if (found.length) return found.sort((a, b) => b.time - a.time)[0].file;
+  }
+  return name;
+}
+
+async function isolatedOverrides() {
+  const configPath = path.join(process.env.CODEX_HOME || path.join(homedir(), '.codex'), 'config.toml');
+  let config = '';
+  try { config = await readFile(configPath, 'utf8'); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  const overrides = ['notify=[]', 'features.shell_tool=false', 'features.multi_agent=false'];
+  // Disable unrelated integrations in this child only. Never modify global config.
+  for (const match of config.matchAll(/^\[mcp_servers\.([^\].]+)\]\s*$/gm)) overrides.push(`mcp_servers.${match[1]}.enabled=false`);
+  for (const match of config.matchAll(/^\[plugins\.([^\]]+)\]\s*$/gm)) {
+    if (!match[1].includes('.mcp_servers.')) overrides.push(`plugins.${match[1]}.enabled=false`);
+  }
+  return overrides.flatMap(value => ['-c', value]);
+}
+
+export class CodexRuntime extends EventEmitter {
+  async start() {
+    if (this.starting) return this.starting;
+    if (this.initialized && this.rpc && !this.rpc.closed) return this;
+    this.starting = (async () => {
+      const command = await findExecutable('codex');
+      const env = { ...process.env };
+      // This is its own client, not a child agent of the desktop conversation.
+      delete env.CODEX_THREAD_ID;
+      delete env.CODEX_INTERNAL_ORIGINATOR_OVERRIDE;
+      const child = spawn(command, ['app-server', '--listen', 'stdio://', ...await isolatedOverrides()], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env });
+      this.rpc = new JsonProcess(child);
+      this.rpc.on('message', message => this.emit('message', message));
+      this.rpc.on('exit', code => { this.initialized = false; this.emit('exit', code); });
+      await this.rpc.request('initialize', { clientInfo: { name: 'colab_codex_sidebar', title: 'Colab Codex Sidebar', version: '0.1.0' }, capabilities: { experimentalApi: true } });
+      this.rpc.notify('initialized');
+      this.initialized = true;
+      return this;
+    })();
+    try { return await this.starting; }
+    catch (error) { this.rpc?.close(); throw error; }
+    finally { this.starting = null; }
+  }
+  async request(method, params) { await this.start(); return this.rpc.request(method, params); }
+  close() { this.rpc?.close(); }
+}
+
+export class ColabWorker extends EventEmitter {
+  constructor(root) { super(); this.root = root; }
+  async start() {
+    if (this.starting) return this.starting;
+    if (this.rpc && !this.rpc.closed) return this;
+    this.starting = (async () => {
+      const uvx = await findExecutable('uvx');
+      const child = spawn(uvx, ['--from', COLAB_PACKAGE, 'python', path.join(this.root, 'bridge/colab_worker.py')], {
+        stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
+        env: { ...process.env, PYTHONUTF8: '1', PYTHONUNBUFFERED: '1' },
+      });
+      this.rpc = new JsonProcess(child);
+      await new Promise((resolve, reject) => {
+        const timer = setTimeout(() => { reject(new Error('Colab MCP startup timed out. Check uvx / Python installation.')); this.rpc.close(); }, 120_000);
+        this.rpc.on('message', message => {
+          if (message.method === 'ready') { clearTimeout(timer); resolve(); }
+          else this.emit('message', message);
+        });
+        child.once('error', error => { clearTimeout(timer); reject(error); });
+        child.once('exit', () => { clearTimeout(timer); reject(new Error(this.rpc.stderr.slice(-1800) || 'Colab worker exited')); this.emit('exit'); });
+      });
+      return this;
+    })();
+    try { return await this.starting; } finally { this.starting = null; }
+  }
+  async request(method, params = {}) { await this.start(); return this.rpc.request(method, params); }
+  close() { this.rpc?.close(); }
+}
+
+export class SidebarService extends EventEmitter {
+  constructor(root, { stateDir = path.join(root, '.state'), codex = new CodexRuntime(), workerFactory = () => new ColabWorker(root) } = {}) {
+    super(); this.stateDir = stateDir; this.codex = codex; this.workerFactory = workerFactory; this.sessions = new Map();
+    this.saveChain = Promise.resolve();
+    codex.on('message', message => { this.onCodex(message).catch(error => this.emit('serviceError', error)); });
+    codex.on('exit', () => {
+      for (const session of this.sessions.values()) {
+        session.resumed = false;
+        if (session.busy) { session.busy = false; session.turnId = null; this.push(session, 'error', { message: 'Codex đã ngắt kết nối. Gửi lại tin nhắn để kết nối lại.' }); }
+        this.publish(session);
+      }
+    });
+  }
+
+  async load() {
+    await mkdir(path.join(this.stateDir, 'workspace'), { recursive: true });
+    try {
+      const stored = JSON.parse(await readFile(path.join(this.stateDir, 'sessions.json'), 'utf8'));
+      for (const entry of stored) {
+        const key = notebookIdentity(entry.key);
+        this.sessions.set(key, { ...entry, key, allowExecution: false, connected: false, busy: false, resumed: false, turnId: null });
+      }
+    } catch (error) { if (error.code !== 'ENOENT') throw error; }
+  }
+
+  save() {
+    const data = JSON.stringify([...this.sessions.values()].map(({ key, title, threadId, messages, model, effort }) =>
+      ({ key, title, threadId, messages: messages.slice(-300), model, effort })), null, 2);
+    this.saveChain = this.saveChain.catch(() => {}).then(async () => {
+      const target = path.join(this.stateDir, 'sessions.json');
+      await writeFile(target + '.tmp', data, { mode: 0o600 });
+      await rename(target + '.tmp', target);
+    });
+    return this.saveChain;
+  }
+
+  bind({ url, title }) {
+    const key = notebookIdentity(url);
+    let session = this.sessions.get(key);
+    if (!session) {
+      session = { key, title: title || 'Colab notebook', threadId: null, messages: [], model: null, allowExecution: false, connected: false, busy: false, resumed: false, turnId: null };
+      this.sessions.set(key, session);
+    }
+    session.url = url;
+    session.title = title || session.title;
+    return session;
+  }
+
+  snapshot(session) {
+    const { key, title, threadId, messages, model, effort, allowExecution, connected, busy } = session;
+    return { key, title, threadId, messages, model, effort, allowExecution, connected, busy };
+  }
+  push(session, type, data = {}) { this.emit('event', { key: session.key, type, ...data }); }
+  publish(session) { this.push(session, 'state', { session: this.snapshot(session) }); }
+
+  async worker(session) {
+    if (!session.worker || session.worker.rpc?.closed) {
+      const worker = session.worker = this.workerFactory();
+      worker.on('message', message => {
+        if (message.method === 'browser/open') {
+          try { session.openColab?.(colabConnectionUrl(session.url || session.key, message.params.url)); }
+          catch (error) { this.push(session, 'error', { message: error.message }); }
+        }
+      });
+      worker.on('exit', () => { if (session.worker === worker) { session.connected = false; this.publish(session); } });
+    }
+    await session.worker.start();
+    return session.worker;
+  }
+
+  async listTools(session) {
+    const worker = await this.worker(session);
+    const { tools } = await worker.request('tools/list');
+    session.tools = tools.filter(tool => tool.name !== 'open_colab_browser_connection');
+    session.connected = session.tools.length > 0;
+    return session.tools;
+  }
+
+  release(session, owner) {
+    if (!session || session.connectionOwner !== owner) return;
+    const worker = session.worker;
+    session.worker = null;
+    session.connectionOwner = null;
+    session.connected = false;
+    session.allowExecution = false;
+    worker?.close();
+    this.publish(session);
+  }
+
+  async connect(session, openColab, owner) {
+    if (session.connecting) throw new Error('Đang chờ Colab kết nối.');
+    if (session.connectionOwner && session.connectionOwner !== owner) this.release(session, session.connectionOwner);
+    session.connectionOwner = owner;
+    session.connecting = true;
+    session.openColab = openColab;
+    try {
+      if (session.worker && !session.worker.rpc?.closed && session.wasConnected) {
+        const tools = await this.listTools(session).catch(() => []);
+        if (!tools.length) { session.worker.close(); session.worker = null; }
+      }
+      const worker = await this.worker(session);
+      this.push(session, 'activity', { message: 'Đang kết nối notebook… Chấp nhận yêu cầu kết nối trong Colab nếu xuất hiện.' });
+      const result = await worker.request('tools/call', { name: 'open_colab_browser_connection', arguments: {} });
+      const tools = await this.listTools(session);
+      this.publish(session);
+      if (!session.connected) throw new Error('Chưa kết nối được. Trong Chrome, cho phép Colab truy cập mạng cục bộ (⚙ → Quyền kết nối Colab), rồi thử lại. Nếu Colab hỏi kết nối MCP, bấm Connect.');
+      session.wasConnected = true;
+      this.push(session, 'activity', { message: `Đã kết nối notebook · ${tools.length} công cụ` });
+      return { connected: true, toolCount: tools.length, result };
+    } finally { session.connecting = false; session.openColab = null; }
+  }
+
+  async ensureThread(session) {
+    if (session.resumed) return;
+    const params = {
+      cwd: path.join(this.stateDir, 'workspace'), sandbox: 'read-only', approvalPolicy: 'never',
+      ...(process.env.COLAB_CODEX_EPHEMERAL === '1' ? { ephemeral: true } : {}),
+      developerInstructions: notebookInstructions(session.key),
+      ...(session.model ? { model: session.model } : {}),
+    };
+    if (session.threadId) await this.codex.request('thread/resume', { ...params, threadId: session.threadId, excludeTurns: true });
+    else {
+      const result = await this.codex.request('thread/start', { ...params, dynamicTools: dynamicTools(), serviceName: 'colab_codex_sidebar' });
+      session.threadId = result.thread.id;
+      session.model = result.model || session.model;
+    }
+    session.resumed = true;
+    await this.save();
+  }
+
+  async send(session, text, model, attachments = [], effort) {
+    if (session.busy) throw new Error('Codex đang trả lời. Bấm Dừng trước khi gửi tin nhắn khác.');
+    if (typeof text !== 'string' || text.length > 60_000) throw new Error('Tin nhắn được chứa tối đa 60.000 ký tự.');
+    if (effort !== undefined && (typeof effort !== 'string' || !/^[a-z][a-z0-9_-]{0,63}$/.test(effort))) {
+      throw new Error('Mức effort không hợp lệ.');
+    }
+    const files = decodeAttachments(attachments);
+    if (!text.trim() && !files.length) throw new Error('Nhập tin nhắn hoặc đính kèm file.');
+    session.busy = true;
+    const userMessage = { id: crypto.randomUUID(), role: 'user', text: text.trim() };
+    if (files.length) userMessage.attachments = files.map(({ name, bytes }) => ({ name, size: bytes.length }));
+    session.messages.push(userMessage);
+    if (model && model !== session.model) {
+      session.model = model;
+      session.effort = undefined;
+    }
+    const turnEffort = effort ?? session.effort;
+    this.publish(session);
+    try {
+      const input = [{ type: 'text', text: userMessage.text || 'Hãy xem các file đính kèm.', text_elements: [] }];
+      input.push(...await attachmentInput(files));
+      await this.save();
+      await this.ensureThread(session);
+      const result = await this.codex.request('turn/start', {
+        threadId: session.threadId,
+        input,
+        ...(session.model ? { model: session.model } : {}),
+        ...(turnEffort ? { effort: turnEffort } : {}),
+      });
+      session.effort = turnEffort;
+      if (session.busy) session.turnId = result.turn.id;
+      this.publish(session);
+      await this.save().catch(error => this.emit('serviceError', error));
+      return { turnId: result.turn.id };
+    } catch (error) {
+      session.busy = false;
+      userMessage.failed = true;
+      this.publish(session);
+      await this.save();
+      throw error;
+    }
+  }
+
+  async interrupt(session) {
+    if (!session.turnId) throw new Error('Đang khởi tạo phiên. Chờ vài giây rồi bấm Dừng.');
+    await this.codex.request('turn/interrupt', { threadId: session.threadId, turnId: session.turnId });
+    return {};
+  }
+
+  async reset(session) {
+    if (session.busy) throw new Error('Dừng lượt trả lời trước khi tạo chat mới.');
+    session.threadId = null; session.resumed = false; session.messages = []; session.allowExecution = false;
+    this.publish(session); await this.save(); return this.snapshot(session);
+  }
+
+  async onCodex(message) {
+    const { method, params = {}, id } = message;
+    const session = [...this.sessions.values()].find(item => item.threadId === params.threadId);
+    if (id !== undefined && method) {
+      if (method === 'item/tool/call' && session) {
+        try {
+          this.push(session, 'activity', { message: params.tool === 'colab_list_tools' ? 'Đang đọc danh sách công cụ notebook…' : `Notebook · ${params.arguments?.name || params.tool}` });
+          let result;
+          if (params.tool === 'colab_list_tools') {
+            const tools = await this.listTools(session);
+            result = { connected: session.connected, tools };
+          }
+          else if (params.tool === 'colab_call_tool') {
+            const tools = await this.listTools(session);
+            const args = typeof params.arguments === 'string' ? JSON.parse(params.arguments) : params.arguments;
+            const tool = tools.find(item => item.name === args.name);
+            if (!tool) throw new Error('Tool unavailable. Discover live tools with colab_list_tools.');
+            if (!session.allowExecution && requiresExecution(tool)) throw new Error('Execution is disabled. Ask the user to enable "Cho phép chạy cell" in the sidebar. Do not bypass this denial.');
+            result = await session.worker.request('tools/call', { name: tool.name, arguments: args.arguments || {} });
+          } else throw new Error('Unsupported notebook tool');
+          const contentItems = result.content?.map(item => item.type === 'image'
+            ? { type: 'inputImage', imageUrl: `data:${item.mimeType};base64,${item.data}` }
+            : { type: 'inputText', text: item.text || JSON.stringify(item) }) || [{ type: 'inputText', text: JSON.stringify(result) }];
+          this.codex.rpc.reply(id, { success: !result.isError, contentItems });
+          this.publish(session);
+        } catch (error) { this.codex.rpc.reply(id, { success: false, contentItems: [{ type: 'inputText', text: error.message }] }); }
+      } else if (method === 'item/commandExecution/requestApproval' || method === 'item/fileChange/requestApproval') {
+        this.codex.rpc.reply(id, { decision: 'decline' });
+      } else if (method === 'item/permissions/requestApproval') {
+        this.codex.rpc.reply(id, { permissions: {}, scope: 'turn' });
+      } else if (method === 'mcpServer/elicitation/request') {
+        this.codex.rpc.reply(id, { action: 'decline', content: null });
+      } else if (method === 'item/tool/requestUserInput') {
+        this.codex.rpc.reply(id, { answers: {} });
+        if (session) this.push(session, 'activity', { message: 'Codex cần thêm thông tin. Gửi câu trả lời trong chat.' });
+      } else this.codex.rpc.rejectRequest(id, `Unsupported server request: ${method}`);
+      return;
+    }
+    if (!session) return;
+    if (method === 'turn/started') { session.busy = true; session.turnId = params.turn.id; this.publish(session); }
+    else if (method === 'item/agentMessage/delta') {
+      let item = session.messages.find(item => item.id === params.itemId);
+      if (!item) { item = { id: params.itemId, role: 'assistant', text: '' }; session.messages.push(item); }
+      item.text += params.delta;
+      this.push(session, 'delta', { id: item.id, delta: params.delta });
+    } else if (method === 'item/completed' && params.item?.type === 'agentMessage') {
+      let item = session.messages.find(item => item.id === params.item.id);
+      if (!item) { item = { id: params.item.id, role: 'assistant', text: params.item.text || '' }; session.messages.push(item); }
+      else if (params.item.text) item.text = params.item.text;
+      this.publish(session);
+    } else if (method === 'turn/completed') {
+      session.busy = false; session.turnId = null;
+      if (params.turn.status === 'failed') this.push(session, 'error', { message: params.turn.error?.message || 'Lượt trả lời thất bại.' });
+      this.push(session, 'activity', { message: params.turn.status === 'interrupted' ? 'Đã dừng' : 'Sẵn sàng' });
+      this.publish(session); await this.save();
+    } else if (method === 'error') this.push(session, 'error', { message: params.error?.message || params.message || 'Codex gặp lỗi.' });
+  }
+
+  close() { for (const session of this.sessions.values()) session.worker?.close(); this.codex.close(); }
+}
