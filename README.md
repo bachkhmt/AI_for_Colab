@@ -1,41 +1,108 @@
 # Codex for Colab
 
-Chat với Codex trong sidebar Chrome, ngay cạnh notebook Google Colab. Bridge chạy trên máy bạn và dùng tài khoản đã đăng nhập bằng `codex login`. Không cần dán khóa OpenAI vào trình duyệt.
+Chat với Codex ngay bên cạnh notebook Google Colab. Sidebar là một tiện ích Chrome. Nó kết nối với bridge chạy trên máy bạn, và bridge dùng tài khoản ChatGPT đã đăng nhập trong Codex CLI để đọc, sửa hoặc chạy cell theo yêu cầu.
 
-## Dùng trên máy này
+## Cài lần đầu trên Windows
 
-1. Mở [Start Codex Sidebar.cmd](Start%20Codex%20Sidebar.cmd) và để cửa sổ bridge chạy. Trên máy này, phần cài đặt đã được thực hiện. Nếu cần chạy từ PowerShell trong thư mục dự án, dùng `npm start`.
-2. Trong Chrome, mở `chrome://extensions/`, bật **Developer mode / Chế độ dành cho nhà phát triển**, chọn **Load unpacked / Tải tiện ích đã giải nén**, rồi chọn thư mục **`extension`** của dự án. Chỉ cần làm bước này lần đầu hoặc khi chuyển thư mục.
-3. Mở notebook Colab. Bấm **Codex for Colab** trong menu Tiện ích (mảnh ghép), hoặc ghim biểu tượng vào thanh Chrome để mở nhanh.
-4. Bấm **Kết nối notebook** trong sidebar. Colab tải lại tab đó để bắt tay với bridge. Nếu Colab hiện hộp **Connect to a local Colab MCP server**, chọn **Connect**. Nếu Chrome hỏi quyền truy cập mạng cục bộ, cho phép Colab kết nối.
-5. Thử: **“Đọc notebook này và tóm tắt các cell. Chưa chạy cell nào.”**
+### 1. Chuẩn bị công cụ
 
-Chat, model và lịch sử được giữ riêng theo URL notebook. Mặc định **Cho phép chạy cell** tắt; bật khi muốn Codex chạy code. **Dừng** ngắt lượt Codex; nếu một cell đã bắt đầu chạy trên Colab, dùng nút dừng trong Colab để ngắt cell. **＋** bắt đầu một chat mới cho notebook hiện tại. Dừng bridge bằng `Ctrl+C` trong cửa sổ đã mở, hoặc chạy `Stop Codex Sidebar.cmd`.
+- **Google Chrome 116 trở lên.** Dùng cùng một hồ sơ Chrome để cài tiện ích và mở notebook.
+- **Node.js 22.13 trở lên.** Chọn bản LTS và cài bằng Windows Installer. npm đi kèm Node.js. [Tải Node.js](https://nodejs.org/en/download)
+- **Git for Windows.** Git dùng để tải mã nguồn dự án và giúp `uvx` tải Colab MCP ở lần kết nối đầu tiên. [Tải Git for Windows](https://git-scm.com/install/windows)
 
-Bấm nút **+** trong ô chat để chọn file, kéo thả file vào ô chat hoặc dán ảnh. Bạn có thể gửi tối đa 5 file với tổng dung lượng 10 MB. Codex nhận ảnh PNG/JPG/WebP, phần văn bản của PDF/DOCX, CSV, JSON, notebook và các file mã nguồn thông dụng. Với ZIP, Codex nhận danh sách và trích đoạn từ một số file văn bản bên trong. File dài được đọc theo bản xem trước. Các file được gửi vào cuộc trò chuyện Codex, không được tải lên runtime Colab. Khi cập nhật từ bản cũ, khởi động lại bridge và chọn **Reload** cho extension.
-
-## Thiết lập từ bản ZIP hoặc mã nguồn
-
-Yêu cầu: Windows, Chrome 116+, Node.js 22.13 trở lên, Codex CLI đã đăng nhập và `uvx` trên PATH. Có thể đặt biến môi trường `CODEX_BINARY` hoặc `UVX_BINARY` nếu chương trình nằm ngoài PATH. Giải nén ZIP trước khi chạy; không chạy từ bên trong ZIP.
+Mở **PowerShell**. Chỉ chạy lệnh cài của công cụ bạn còn thiếu. [Cài uv trên Windows](https://docs.astral.sh/uv/getting-started/installation/#winget) · [Bộ cài Codex CLI](https://learn.chatgpt.com/docs/config-file/environment-variables#installer-variables)
 
 ```powershell
-npm ci
-npm run setup
-npm start
+winget install --id astral-sh.uv -e
+irm https://chatgpt.com/codex/install.ps1 | iex
 ```
 
-`npm run setup` tạo khóa ghép cặp local, không yêu cầu khóa API. Không chia sẻ `.state/` hoặc `extension/local-config.js`. Nếu chuyển thư mục extension hoặc tạo lại khóa, chọn **Reload** cho extension trong Chrome. Bridge chỉ lắng nghe `127.0.0.1:8766`. Lần đầu kết nối notebook, `uvx` có thể mất một lúc để chuẩn bị Python và Colab MCP.
+Mở lại PowerShell để nhận PATH mới rồi kiểm tra các lệnh sau đều in ra phiên bản.
 
-Nếu sidebar báo **Offline**, kiểm tra bridge đang chạy hoặc bấm ⚙ → **Kết nối lại**. Nếu chat được nhưng chưa đọc notebook, bấm **Kết nối notebook** và kiểm tra hộp kết nối trên tab Colab. Nếu kết nối hết thời gian, chọn ⚙ → **Quyền kết nối Colab**, đặt **Local network access / Loopback network** thành **Allow** cho riêng Colab, rồi thử lại. Nếu vừa chuyển notebook trong cùng tab hoặc đóng sidebar, kết nối lại khi cần. Dùng một tab kết nối cho mỗi notebook.
+```powershell
+node --version
+npm.cmd --version
+git --version
+uvx --version
+codex --version
+```
+
+### 2. Đăng nhập Codex trên máy bạn
+
+```powershell
+codex login
+codex login status
+```
+
+Sau lệnh đầu tiên, hoàn tất đăng nhập ChatGPT trong trình duyệt rồi quay lại PowerShell để kiểm tra trạng thái. Nếu máy đã đăng nhập đúng tài khoản, chỉ cần chạy `codex login status`. Bridge dùng phiên đăng nhập này nên bạn có thể để trống API key và bỏ qua bước `codex mcp add`. [Tài liệu đăng nhập Codex CLI](https://learn.chatgpt.com/docs/cli/reference#codex-login)
+
+### 3. Tải dự án và chạy bridge
+
+Trong PowerShell, chuyển đến thư mục bạn muốn lưu dự án, rồi chạy:
+
+```powershell
+git clone https://github.com/bachkhmt/AI_for_Colab.git
+cd AI_for_Colab
+```
+
+Nếu đã tải qua **Code → Download ZIP** trên GitHub, giải nén trước rồi mở PowerShell tại thư mục chứa `package.json`.
+
+```powershell
+npm.cmd ci
+npm.cmd run setup
+npm.cmd start
+```
+
+`npm.cmd run setup` tạo khóa kết nối riêng cho máy và in đường dẫn thư mục `extension` cần chọn ở bước sau. Khi thấy **Colab Codex Sidebar ready**, giữ cửa sổ PowerShell mở để bridge tiếp tục chạy. Trên Windows, `npm.cmd` cũng chạy được khi PowerShell chặn `npm.ps1`.
+
+### 4. Nạp tiện ích vào Chrome
+
+1. Nhập `chrome://extensions/` vào thanh địa chỉ Chrome.
+2. Bật **Developer mode / Chế độ dành cho nhà phát triển**.
+3. Bấm **Load unpacked / Tải tiện ích đã giải nén**.
+4. Chọn thư mục **`AI_for_Colab/extension`**. Đây là thư mục có file `manifest.json`. Sau khi nạp thành công, Chrome sẽ hiện thẻ **Codex for Colab**. [Hướng dẫn nạp tiện ích của Chrome](https://developer.chrome.com/docs/extensions/get-started/tutorial/hello-world#load-unpacked)
+
+### 5. Mở sidebar và thử đọc notebook
+
+1. Mở một notebook tại `colab.research.google.com`. Để thử lần đầu, dùng notebook có sẵn ít nhất một cell.
+2. Bấm **mảnh ghép 🧩 trên thanh công cụ Chrome**, rồi chọn **Codex for Colab**. Có thể bấm ghim để lần sau mở trực tiếp từ thanh công cụ. Mục này nằm trong menu tiện ích của Chrome.
+3. Trong sidebar, kiểm tra góc dưới hiện **Local** và **ChatGPT**. Sau đó bấm **Kết nối notebook**. Tab Colab có thể tải lại và lần đầu có thể mất thêm thời gian để tải Colab MCP.
+4. Nếu Colab hiện **Connect to a local Colab MCP server**, chọn **Connect**. Nếu Chrome hỏi quyền truy cập mạng cục bộ cho Colab, chọn **Allow / Cho phép**.
+5. Khi sidebar báo **Đã kết nối**, gửi thử: “Đọc notebook này và tóm tắt các cell. Đừng sửa hoặc chạy cell nào.”
+
+## Dùng hằng ngày
+
+- Mở [Start Codex Sidebar.cmd](Start%20Codex%20Sidebar.cmd) để chạy bridge, sau đó mở notebook và sidebar. Để dừng bridge, nhấn **Ctrl+C** trong cửa sổ đang chạy hoặc mở [Stop Codex Sidebar.cmd](Stop%20Codex%20Sidebar.cmd).
+- Bấm tên **model + effort** cạnh nút gửi để đổi model hoặc chọn mức effort bằng thanh trượt. Nút ↻ đưa effort về mặc định của model.
+- Dấu **+** trong ô chat dùng để đính kèm file. Bạn cũng có thể kéo thả file hoặc dán ảnh. Tối đa **5 file, tổng 10 MB**. Hỗ trợ ảnh, PDF, DOCX, CSV, JSON, notebook và các định dạng mã nguồn thông dụng. Với ZIP, Codex nhận danh sách và trích đoạn từ một số file văn bản bên trong. File đính kèm đi vào cuộc chat Codex.
+- **Cho phép chạy cell** mặc định tắt. Tùy chọn này kiểm soát việc chạy code. Nếu chỉ muốn đọc, hãy ghi rõ “đừng sửa hoặc chạy cell” trong yêu cầu. **Dừng** ngắt lượt Codex. Nếu cell đã bắt đầu chạy, dùng nút dừng của Colab để ngắt cell.
+- Dấu **+** ở đầu sidebar bắt đầu chat mới. Chat, model và lịch sử được lưu riêng theo URL notebook trên máy đang chạy bridge.
+
+## Dùng chung notebook với teammate
+
+Mỗi người cài tiện ích, chạy bridge và đăng nhập Codex trên máy của mình. Tài khoản Google trên tab Colab quyết định quyền truy cập notebook. Tài khoản ChatGPT đăng nhập trong Codex CLI trên từng máy quyết định phiên Codex mà sidebar sử dụng.
+
+Nếu nhiều người mở cùng một notebook, các chỉnh sửa có thể xuất hiện trong notebook chung. Mỗi bridge lưu lịch sử chat cục bộ trong `.state/sessions.json`. Giữ riêng thư mục `.state/` và file `extension/local-config.js` vì chúng chứa dữ liệu phiên hoặc khóa kết nối cục bộ.
+
+## Cập nhật và xử lý lỗi
+
+Trước khi cập nhật, dừng bridge bằng **Ctrl+C**. Nếu cài bằng Git, chạy `git pull --ff-only` trong thư mục dự án. Nếu dùng ZIP, tải và giải nén bản mới. Trong thư mục đã cập nhật, chạy `npm.cmd ci`, `npm.cmd run setup` và `npm.cmd start`. Sau đó vào `chrome://extensions/` và bấm **Reload / Tải lại** trên thẻ **Codex for Colab**. Nếu đã chuyển thư mục dự án, dùng **Load unpacked** để chọn thư mục `extension` mới.
+
+| Hiện tượng | Cách xử lý |
+| --- | --- |
+| Sidebar báo **Offline** | Mở bridge, kiểm tra có dòng **Colab Codex Sidebar ready**, rồi bấm **⚙ → Kết nối lại**. |
+| Sidebar báo **Chưa đăng nhập** | Chạy `codex login` và `codex login status`, sau đó khởi động lại bridge. |
+| Sidebar báo thiếu cấu hình hoặc sai khóa ghép cặp | Chạy `npm.cmd run setup` trong đúng thư mục dự án, rồi tải lại tiện ích. |
+| Có **Local** nhưng notebook chưa kết nối | Bấm **Kết nối notebook** và xem Colab có đang chờ xác nhận **Connect** không. Nếu kết nối hết thời gian, chọn **⚙ → Quyền kết nối Colab**, đặt **Local network access / Loopback network** thành **Allow** cho Colab, rồi thử lại. |
+| Chrome không thấy **Codex for Colab** | Kiểm tra thẻ tiện ích đã bật trong `chrome://extensions/` của hồ sơ đang dùng. Mở notebook Colab trước khi bấm biểu tượng tiện ích. |
+| Bridge không tìm được `codex` hoặc `uvx` | Mở lại PowerShell và kiểm tra bằng `where.exe codex.exe` và `where.exe uvx.exe`. Nếu dùng vị trí cài riêng, đặt `CODEX_BINARY` hoặc `UVX_BINARY` thành đường dẫn đầy đủ tới file `.exe` trong PowerShell trước khi chạy bridge. |
 
 ## Kiến trúc và kiểm thử
 
-Chrome Side Panel → WebSocket local có khóa ghép cặp → Codex app-server (stdio, phiên đăng nhập sẵn) → Colab MCP của Google → notebook đang kết nối. Bridge liệt kê công cụ trực tiếp từ Colab theo mỗi lần gọi. Việc cài extension không yêu cầu sửa notebook hoặc sửa cấu hình MCP toàn cục. Lịch sử sidebar nằm trong `.state/sessions.json`; Codex lưu phiên của nó theo cơ chế CLI.
+Chrome Side Panel → bridge WebSocket cục bộ tại `127.0.0.1:8766` → Codex app-server → Google Colab MCP → notebook đang kết nối. [Codex app-server](https://learn.chatgpt.com/docs/app-server) · [Google Colab MCP](https://github.com/googlecolab/colab-mcp)
 
-- `npm test`: xác minh khóa notebook, giữ phiên riêng và chặn thực thi khi tắt tùy chọn chạy cell.
-- `npm run test:live -- --turn`: kiểm tra app-server thật và Colab MCP thật với frontend notebook giả lập; dùng một lượt Codex.
-- `npm run test:ui`: kiểm tra extension thật trong Chromium, gửi yêu cầu đọc cell mẫu qua bridge và Codex. Thêm `-- --colab` để đọc notebook trống công khai trên Colab thật. Cài Chromium kiểm thử bằng `npx playwright install chromium` nếu cần. Dừng bridge đang chạy trước vì bài test dùng cùng cổng local.
-- `npm run test:colab`: thử bắt tay với notebook trống công khai trên Colab trong hồ sơ Chromium sạch. Không chạy cell và không truy cập Drive.
-- `npm run package`: tạo `dist/colab-codex-sidebar.zip` gồm mã nguồn và hướng dẫn; không đóng gói khóa ghép cặp, lịch sử hoặc `node_modules`.
-
-Tham khảo: [Codex app-server](https://learn.chatgpt.com/docs/app-server), [Chrome Side Panel](https://developer.chrome.com/docs/extensions/reference/api/sidePanel), [Google Colab MCP](https://github.com/googlecolab/colab-mcp).
+- `npm test` kiểm tra khóa notebook, cách ly phiên và quyền chạy cell.
+- `npm run test:live -- --turn` thử app-server và Colab MCP thật với notebook giả lập. Lệnh dùng một lượt Codex.
+- `npm run test:ui` thử tiện ích trên Chromium. Thêm `-- --colab` để đọc notebook trống công khai trên Colab thật. Cài trình duyệt kiểm thử bằng `npx playwright install chromium`. Dừng bridge trước vì bài kiểm thử dùng cùng cổng.
+- `npm run test:colab` thử kết nối với notebook trống công khai trong hồ sơ Chromium sạch.
+- `npm run package` tạo bản ZIP tại `dist/colab-codex-sidebar.zip`.
