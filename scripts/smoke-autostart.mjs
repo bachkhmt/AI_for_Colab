@@ -30,6 +30,18 @@ try {
   await second.goto(`chrome-extension://${id}/sidepanel.html`);
   await second.waitForFunction(() => document.querySelector('#bridge-status').textContent === 'Local');
   const reused = await probeBridge(config, root); assert.equal(reused.instanceId, initial.instanceId); assert.equal(reused.sidebars, 2);
+  await bridgeRequest(config, 'bridge/stop', { reason: 'restart' });
+  for (const page of [panel, second]) await page.waitForFunction(() => document.querySelector('#bridge-status').textContent === 'Local' &&
+    document.querySelector('#activity-text').textContent !== 'Bridge đang khởi động lại…');
+  let maintenance;
+  for (let attempt = 0; attempt < 100; attempt++) {
+    maintenance = await probeBridge(config, root);
+    if (maintenance && maintenance.instanceId !== initial.instanceId && maintenance.sidebars === 2) break;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  assert.ok(maintenance && maintenance.instanceId !== initial.instanceId && maintenance.sidebars === 2);
+  instances.add(maintenance.instanceId);
+  for (const page of [panel, second]) assert.notEqual((await page.evaluate(() => chrome.storage.session.get('bridgeStopped'))).bridgeStopped, true);
   await panel.locator('#settings-toggle').click();
   await panel.locator('#auto-start-bridge').uncheck();
   await second.locator('#settings-toggle').click();
@@ -68,7 +80,7 @@ try {
   await writeFile(path.join(root, 'test-results/autostart-preview.html'), preview);
   await third.locator('#stop-bridge').click();
   await third.waitForFunction(() => document.querySelector('#bridge-status').textContent === 'Offline');
-  console.log('PASS: Real Chromium -> native Windows host -> hidden bridge, single instance, shared toggle, global Stop, paused reopen, and explicit restart. No notebook was bound or cell executed.');
+  console.log('PASS: Real Chromium -> native Windows host -> hidden bridge, single instance, automatic maintenance recovery, shared toggle, global Stop, paused reopen, and explicit restart. No notebook was bound or cell executed.');
 } finally {
   await context?.close();
   const current = await probeBridge(config, root).catch(() => null);

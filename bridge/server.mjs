@@ -78,17 +78,18 @@ wss.on('connection', (ws, request) => {
         if (method !== 'auth' || !validToken(params.token)) { ws.close(1008, 'Invalid pairing key'); return; }
         clearTimeout(timer); client.authenticated = true; client.workDelta = params.capabilities?.workDelta === true;
         client.chatTabs = params.capabilities?.chatTabs === true;
-        send(ws, { id, result: { version: '0.1.0', attachments: true, workDelta: true, chatTabs: true, bridgeControl: true, managed } }); return;
+        send(ws, { id, result: { version: '0.1.0', attachments: true, workDelta: true, chatTabs: true, providers: true, bridgeControl: true, managed } }); return;
       }
       let result;
       if (method === 'bridge/status') {
         send(ws, { id, result: { instanceId, projectId: projectIdentity(root), managed, stopping: closing || stopRequested, busy: busy(), sidebars: sidebarCount() } }); return;
       }
       if (method === 'bridge/stop' || (method === 'shutdown' && !request.headers.origin)) {
+        if (params.reason !== undefined && !['user', 'restart'].includes(params.reason)) throw new Error('Lý do dừng bridge không hợp lệ.');
         if (closing || stopRequested) { send(ws, { id, result: { stopped: true } }); return; }
         if (busy()) throw new Error('Có phiên đang xử lý. Dừng lượt chat hoặc chờ kết nối hoàn tất trước khi dừng bridge.');
         stopRequested = true;
-        send(ws, { id, result: { stopped: true } }); setImmediate(() => shutdown('user')); return;
+        send(ws, { id, result: { stopped: true } }); setImmediate(() => shutdown(params.reason === 'restart' ? 'restart' : 'user')); return;
       }
       if (closing || stopRequested) throw new Error('Bridge đang dừng.');
       if (method === 'bind') {
@@ -105,18 +106,17 @@ wss.on('connection', (ws, request) => {
         service.release(client.session, client); service.detach(client.session, client); client.session = null; result = {};
       }
       else if (method === 'models') {
-        const response = await service.codex.request('model/list', {});
-        result = response.data.map(({ id, model, displayName, isDefault, defaultReasoningEffort, supportedReasoningEfforts }) =>
+        const response = await service.models(params.provider);
+        result = response.map(({ id, model, displayName, isDefault, defaultReasoningEffort, supportedReasoningEfforts }) =>
           ({ id, model, displayName, isDefault, defaultReasoningEffort, supportedReasoningEfforts }));
       } else if (method === 'account') {
-        const response = await service.codex.request('account/read', { refreshToken: false });
-        result = { loggedIn: Boolean(response.account), type: response.account?.type, plan: response.account?.planType };
+        result = await service.account(params.provider);
       } else {
         const session = client.session;
         if (!session) throw new Error('Chọn notebook trước.');
         if (!session.messages || session.loading) throw new Error('Đang tải lịch sử notebook. Chờ một chút rồi thử lại.');
         service.checkChat(session, params);
-        if (session.chatTabs.length > 1 && ['send', 'connect', 'interrupt', 'execution', 'reset', 'chat/new', 'chat/select'].includes(method) &&
+        if (session.chatTabs.length > 1 && ['send', 'connect', 'interrupt', 'execution', 'reset', 'chat/new', 'chat/select', 'provider/select'].includes(method) &&
             (!client.chatTabs || params.chatId === undefined || params.chatGeneration === undefined)) {
           throw new Error('Tải lại tiện ích để thao tác đúng tab chat hiện tại.');
         }
@@ -124,12 +124,17 @@ wss.on('connection', (ws, request) => {
         if (method === 'connect') result = await service.connect(session, url => send(ws, { event: { key: session.key, type: 'colab/open', url } }), client);
         else if (method === 'send') {
           if (params.notebookKey && params.notebookKey !== session.key) throw new Error('Notebook đã thay đổi. Hãy gửi lại tin nhắn.');
-          result = await service.send(session, params.text, params.model, params.attachments, params.effort);
+          if (service.provider(session) !== 'codex' && params.provider === undefined) throw new Error('Tải lại tiện ích để gửi đúng nhà cung cấp hiện tại.');
+          result = await service.send(session, params.text, params.model, params.attachments, params.effort, params.provider);
         }
         else if (method === 'interrupt') result = await service.interrupt(session);
         else if (method === 'reset') result = await service.reset(session);
         else if (method === 'chat/new') result = await service.createChat(session);
         else if (method === 'chat/select') result = await service.selectChat(session, params.targetChatId);
+        else if (method === 'provider/select') {
+          if (!client.chatTabs) throw new Error('Tải lại tiện ích để chuyển nhà cung cấp.');
+          result = await service.selectProvider(session, params.provider);
+        }
         else if (method === 'execution') { session.allowExecution = params.enabled === true; service.publish(session); result = { enabled: session.allowExecution }; }
         else if (method === 'status') result = await service.status(session);
         else if (method === 'history') result = service.history(session, params);

@@ -1,6 +1,35 @@
 # Codex for Colab
 
-Chat với Codex ngay bên cạnh notebook Google Colab. Sidebar là một tiện ích Chrome. Nó kết nối với bridge chạy trên máy bạn, và bridge dùng tài khoản ChatGPT đã đăng nhập trong Codex CLI để đọc, sửa hoặc chạy cell theo yêu cầu.
+Chat với trợ lý AI ngay bên cạnh notebook Google Colab. Sidebar là một tiện ích Chrome kết nối với bridge chạy trên máy bạn để đọc, sửa hoặc chạy cell theo yêu cầu. **Codex vẫn là backend mặc định**, dùng tài khoản ChatGPT đã đăng nhập trong Codex CLI. Bạn có thể chuyển sang **OpenCode** trong bộ chọn model để dùng các model đã cấu hình ở OpenCode.
+
+## Dùng thêm OpenCode (tùy chọn)
+
+Luồng cài và sử dụng Codex bên dưới vẫn giữ nguyên. Để thêm OpenCode trên máy chạy bridge:
+
+```powershell
+npm.cmd install -g @opencode/cli
+opencode auth login
+opencode --version
+```
+
+Dùng OpenCode CLI v2 (`@opencode/cli`) để tương thích với dữ liệu OpenCode Desktop v2. Gói cũ `opencode-ai` là CLI v1 và không đọc được database đã nâng cấp lên v2. Nếu đã cài gói cũ, chạy `npm.cmd uninstall -g opencode-ai` trước. Hoàn tất đăng nhập nhà cung cấp trong terminal theo [hướng dẫn OpenCode](https://dev.opencode.ai/v2/docs/cli/providers). Sidebar dùng lại cấu hình model và thông tin đăng nhập của OpenCode trên máy; không cần đưa API key vào tiện ích. OpenCode là backend chạy agent, còn danh sách model bên trong đến từ các nhà cung cấp bạn đã kết nối.
+
+1. Sau khi cập nhật code, chạy `npm.cmd ci`, khởi động lại bridge và tải lại tiện ích ở `chrome://extensions/`.
+2. Bấm tên model cạnh ô nhập chat → **Nhà cung cấp** → **OpenCode**.
+3. Chọn model. Danh sách lấy trực tiếp từ các provider đã kết nối trong OpenCode; mức effort/variant hiển thị nếu model cung cấp.
+4. Bấm **Kết nối notebook** rồi gửi tin nhắn như bình thường. Nếu vừa cài CLI hoặc đăng nhập thêm provider, bấm **Tải lại model**.
+
+Mỗi tab chat ghi nhớ backend, model, mức effort và phiên hội thoại riêng. Khi đổi provider ở chat đã có nội dung, sidebar mở một tab mới và giữ tab cũ để bạn quay lại. Notebook mới và lịch sử cũ chưa có trường provider mặc định dùng Codex. Tạo tab mới trong một chat OpenCode sẽ tiếp tục chọn OpenCode.
+
+OpenCode chỉ được cấp hai công cụ notebook qua MCP của bridge. Đọc/sửa cell, file đính kèm, hoạt động trực tiếp, nút **Dừng** và công tắc **Cho phép chạy cell** dùng chung chính sách của sidebar. Mỗi chat OpenCode dùng server cục bộ và token công cụ riêng; server chỉ khởi động khi cần, rồi đóng khi đổi tab hoặc dừng bridge. Cấu hình toàn cục của OpenCode không bị sửa. Nếu CLI không nằm trong PATH, có thể đặt biến môi trường `OPENCODE_BINARY` thành đường dẫn tuyệt đối tới executable OpenCode trước khi mở bridge.
+
+Kiểm tra tích hợp với CLI OpenCode thật, model giả lập trên localhost và notebook giả lập (không cần API key hoặc gọi model bên ngoài):
+
+```powershell
+npm.cmd run test:opencode
+```
+
+Bài kiểm tra xác nhận trả lời trực tiếp, gọi công cụ Colab, chặn chạy cell khi chưa bật quyền, tiếp tục phiên sau khi đổi tab và hủy lượt đang chạy. Giao thức dựa trên [OpenCode Server API](https://opencode.ai/docs/server/). Hiện có hai backend Codex và OpenCode; Claude CLI chưa được tích hợp riêng.
 
 ## Cài lần đầu trên Windows
 
@@ -123,6 +152,8 @@ Lưu lịch sử chat trên máy và lưu nội dung notebook lên Google Drive 
 
 ## Cập nhật và xử lý lỗi
 
+Sau khi cập nhật mã nguồn và cài dependencies, chạy `npm.cmd run restart:bridge` để khởi động lại bridge mà các sidebar không bị ghi nhầm trạng thái đã bấm Dừng. Nếu extension đang mở từ bản cũ, Reload tiện ích một lần tại `chrome://extensions/` để nạp JavaScript mới. Khi công tắc **Tự khởi động bridge** bật, mở sidebar hoặc mất kết nối tiến trình sẽ tự gọi bộ khởi động; bấm **Dừng bridge** vẫn giữ trạng thái dừng chủ động.
+
 Trước khi cập nhật, dừng bridge bằng **Ctrl+C**. Nếu cài bằng Git, chạy `git pull --ff-only` trong thư mục dự án. Nếu dùng ZIP, tải và giải nén bản mới. Trong thư mục đã cập nhật, chạy `npm.cmd ci`, `npm.cmd run setup` và `npm.cmd start`. Sau đó vào `chrome://extensions/` và bấm **Reload / Tải lại** trên thẻ **Codex for Colab**. Nếu đã chuyển thư mục dự án, dùng **Load unpacked** để chọn thư mục `extension` mới.
 
 Nếu đã cài tự khởi động, có thể dừng qua **Thiết lập → Dừng bridge** trước khi cập nhật; sau cập nhật và Reload, bấm **Khởi động bridge**. Khi đổi vị trí thư mục dự án hoặc ID tiện ích, chạy lại **Install Bridge Autostart.cmd**. Để gỡ tính năng này, chạy **Uninstall Bridge Autostart.cmd** hoặc `npm.cmd run uninstall:autostart`. Thao tác gỡ không xóa lịch sử hay phiên đăng nhập Codex, và không dừng bridge đang chạy.
@@ -141,7 +172,7 @@ Nếu đã cài tự khởi động, có thể dừng qua **Thiết lập → D�
 
 ## Kiến trúc và kiểm thử
 
-Chrome Side Panel → bridge WebSocket cục bộ tại `127.0.0.1:8766` → Codex app-server → Google Colab MCP → notebook đang kết nối. [Codex app-server](https://learn.chatgpt.com/docs/app-server) · [Google Colab MCP](https://github.com/googlecolab/colab-mcp)
+Chrome Side Panel → bridge WebSocket cục bộ tại `127.0.0.1:8766` → Codex app-server hoặc OpenCode server → lớp kiểm soát công cụ của bridge → Google Colab MCP → notebook đang kết nối. [Codex app-server](https://learn.chatgpt.com/docs/app-server) · [Google Colab MCP](https://github.com/googlecolab/colab-mcp)
 
 - `npm test` kiểm tra khóa notebook, cách ly phiên, quyền chạy cell, phân trang lịch sử, lưu dữ liệu, timeout và giao diện trên Chromium. Cài trình duyệt kiểm thử lần đầu bằng `npx playwright install chromium`.
 - `npm run test:live -- --turn` thử app-server và Colab MCP thật với notebook giả lập. Lệnh dùng một lượt Codex.

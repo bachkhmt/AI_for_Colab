@@ -32,6 +32,10 @@ export class NativeLauncher {
     const config = await this.config();
     let current = await probeBridge(config, this.root);
     if (action === 'status') return { running: Boolean(current && !current.stopping), ...current };
+    if (action === 'restart') {
+      if (current && !current.stopping) await bridgeRequest(config, 'bridge/stop', { reason: 'restart' }, { timeoutMs: 5000 });
+      return this.execute('start');
+    }
     if (action === 'stop') {
       if (!current) return { stopped: true };
       return bridgeRequest(config, 'bridge/stop', {}, { timeoutMs: 5000 });

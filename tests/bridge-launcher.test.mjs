@@ -44,6 +44,18 @@ test('a burst of launch requests is coalesced and missing helper errors are acti
   await assert.rejects(new BridgeLauncher({ runtime: { sendNativeMessage: async () => ({ ok: false, error: 'Busy fixture' }) } }).start(), /Busy fixture/);
 });
 
+test('legacy maintenance pauses are cleared, but explicit user stops survive reopening', async () => {
+  const store = storage();
+  store.values.session.bridgeStopped = true;
+  const launcher = new BridgeLauncher({ storage: store }); await launcher.load();
+  assert.equal(launcher.paused, false); assert.equal(store.values.session.bridgeStopped, false);
+  await launcher.setPaused(true);
+  assert.equal(store.values.session.bridgeStopSource, 'sidebar');
+  const reopened = new BridgeLauncher({ storage: store }); await reopened.load();
+  assert.equal(reopened.paused, true);
+  launcher.close(); reopened.close();
+});
+
 test('installer discovers only this checkout and writes an explicit origin allowlist and fixed executable', async t => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'colab-native-install-test-'));
   t.after(() => rm(root, { recursive: true, force: true }));

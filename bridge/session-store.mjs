@@ -2,8 +2,8 @@ import { createHash } from 'node:crypto';
 import { readFile, writeFile, mkdir, rename } from 'node:fs/promises';
 import path from 'node:path';
 
-const metadata = ({ key, title, threadId, model, effort, chatId, chatTabs, nextChatNumber }) =>
-  ({ key, title, threadId, model, effort, ...(chatId ? { chatId, chatTabs, nextChatNumber } : {}) });
+const metadata = ({ key, title, threadId, model, effort, provider, chatId, chatTabs, nextChatNumber }) =>
+  ({ key, title, threadId, model, effort, ...(provider ? { provider } : {}), ...(chatId ? { chatId, chatTabs, nextChatNumber } : {}) });
 const digest = text => createHash('sha256').update(text).digest('hex');
 const serialize = entry => JSON.stringify({ ...metadata(entry), messages: entry.messages.slice(-300) });
 

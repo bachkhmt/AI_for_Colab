@@ -13,6 +13,7 @@ let attachments = [];
 let sending = false;
 let bridgeOperation = null;
 let models = [];
+let modelsLoading = false, metadataSequence = 0, metadataConnection, metadataProvider, metadataPromise;
 let pendingModel;
 let pendingEffort;
 let effortOptions = [];
@@ -40,6 +41,8 @@ function identity(url) {
 }
 function error(message) { $('error-text').textContent = message; $('error').hidden = false; }
 function activity(message) { $('activity-text').textContent = message; }
+function provider() { return session?.provider || 'codex'; }
+function providerName() { return provider() === 'opencode' ? 'OpenCode' : 'Codex'; }
 function draftKey(key = notebook?.key, chatId = session?.chatId || 'main') { return key + '\n' + chatId; }
 function chatScope() { return { chatId: session?.chatId, chatGeneration: session?.chatGeneration }; }
 function requestChat(method, params = {}, timeout) { return client.request(method, { ...params, ...chatScope() }, timeout); }
@@ -135,7 +138,7 @@ function renderEffort() {
   const current = effortOptions[Number(slider.value)];
   const label = current?.label || '';
   const modelName = $('model').selectedOptions[0].textContent;
-  $('model-name').textContent = modelName;
+  $('model-name').textContent = provider() === 'opencode' ? 'OpenCode · ' + modelName : modelName;
   $('effort-name').textContent = label;
   $('effort-name').hidden = !current;
   $('effort-heading').textContent = label || 'Model';
@@ -169,7 +172,7 @@ function updateEffortPicker() {
 
 function updateModelPicker() {
   const picker = $('model');
-  const defaultModel = models.find(model => model.isDefault);
+  const defaultModel = models.find(model => model.isDefault) || models[0];
   const selected = pendingModel ?? (session?.model || defaultModel?.value || '');
   const options = models.map(model => new Option(model.label, model.value));
   if (!models.some(model => model.value === selected)) {
@@ -181,6 +184,39 @@ function updateModelPicker() {
   updateEffortPicker();
 }
 
+async function loadProviderMetadata(connection = client, { force = false } = {}) {
+  if (!connection?.connected) return;
+  const selected = provider();
+  if (!force && metadataConnection === connection && metadataProvider === selected) return metadataPromise;
+  metadataConnection = connection; metadataProvider = selected;
+  const sequence = ++metadataSequence;
+  modelsLoading = true; models = []; updateModelPicker(); updateControls();
+  $('provider-status').textContent = 'Đang tải model…';
+  $('account-status').textContent = providerName();
+  const params = connection.supportsProviders ? { provider: selected } : {};
+  metadataPromise = (async () => {
+    const [accountResult, modelsResult] = await Promise.allSettled([connection.request('account', params), connection.request('models', params)]);
+    if (client !== connection || provider() !== selected || sequence !== metadataSequence) return;
+    if (accountResult.status === 'fulfilled') {
+      const account = accountResult.value;
+      $('account-status').textContent = selected === 'opencode' ? 'OpenCode' + (account.loggedIn ? ' · Đã kết nối' : ' · Chưa đăng nhập')
+        : account.loggedIn ? `ChatGPT${account.plan ? ' · ' + account.plan[0].toUpperCase() + account.plan.slice(1) : ''}` : 'Chưa đăng nhập';
+      if (!account.loggedIn) error(selected === 'opencode' ? 'Chạy opencode auth login trên máy bạn, rồi bấm Tải lại model.' : 'Chạy codex login trên máy bạn rồi kết nối lại.');
+    } else error(accountResult.reason.message);
+    if (modelsResult.status === 'fulfilled') {
+      models = modelsResult.value.map(model => ({
+        value: model.model || model.id, label: model.displayName || model.model || model.id,
+        isDefault: model.isDefault, defaultEffort: model.defaultReasoningEffort,
+        efforts: (model.supportedReasoningEfforts || []).filter(item => item.reasoningEffort),
+      })).filter(model => model.value);
+      $('provider-status').textContent = models.length ? `${models.length} model` : 'Chưa có model';
+      if (!models.length && selected === 'opencode') error('Chưa có model OpenCode khả dụng. Chạy opencode auth login rồi bấm Tải lại model.');
+    } else { $('provider-status').textContent = 'Không tải được model'; error(modelsResult.reason.message); }
+    modelsLoading = false; updateModelPicker(); updateControls();
+  })();
+  return metadataPromise;
+}
+
 function bridgeStatus(online) {
   $('bridge-status').classList.toggle('online', online);
   $('bridge-status').lastChild.textContent = online ? 'Local' : 'Offline';
@@ -188,7 +224,7 @@ function bridgeStatus(online) {
 }
 function updateControls() {
   const ready = client?.connected && !launcher.paused && !bridgeOperation && !changingChat && notebook && session?.key === notebook.key;
-  $('send').disabled = !ready || sending || session?.busy || session?.pendingTools || (!$('prompt').value.trim() && !attachments.length);
+  $('send').disabled = !ready || sending || modelsLoading || (provider() === 'opencode' && !models.length) || session?.busy || session?.pendingTools || (!$('prompt').value.trim() && !attachments.length);
   $('send').hidden = !!session?.busy;
   $('stop').hidden = !session?.busy;
   $('connect-notebook').disabled = !ready || connecting || session?.busy || session?.pendingTools;
@@ -199,6 +235,16 @@ function updateControls() {
     onSelect: id => { if (id !== session?.chatId) changeChat('chat/select', id); },
   });
   $('attach').disabled = sending;
+  for (const button of document.querySelectorAll('[data-provider]')) {
+    button.setAttribute('aria-pressed', String(button.dataset.provider === provider()));
+    button.disabled = !ready || !client?.supportsProviders || sending || connecting || session?.busy || session?.pendingTools;
+  }
+  $('provider-help').textContent = client?.connected && !client.supportsProviders ? 'Khởi động lại bridge bằng bản mới để chuyển nhà cung cấp.'
+    : 'Chuyển nhà cung cấp sẽ mở tab riêng nếu chat đã có nội dung.';
+  $('reload-models').disabled = !ready || modelsLoading || sending || session?.busy;
+  $('model').disabled = modelsLoading || sending || session?.busy || (provider() === 'opencode' && !models.length);
+  $('prompt').placeholder = `Nhắn cho ${providerName()}…`;
+  $('prompt').setAttribute('aria-label', `Tin nhắn cho ${providerName()}`);
   $('allow-execution').disabled = !ready;
   $('activity').classList.toggle('busy', !!session?.busy || connecting);
   $('start-bridge').disabled = Boolean(client?.connected || bridgeOperation);
@@ -330,7 +376,9 @@ function renderSession(next, { prepend = false } = {}) {
     workRefreshes.clear();
   }
   if (next.chatId) activeChats.set(next.key, next.chatId);
-  const modelChanged = session?.model !== next.model || session?.effort !== next.effort;
+  const providerChanged = provider() !== (next.provider || 'codex');
+  if (providerChanged && same) { pendingModel = undefined; pendingEffort = undefined; }
+  const modelChanged = providerChanged || session?.model !== next.model || session?.effort !== next.effort;
   const reset = same && session.threadId && next.threadId === null;
   if (same && !next.messages) next = { ...session, ...next };
   else if (same && !reset && !prepend && next.messages.length) {
@@ -367,6 +415,7 @@ function renderSession(next, { prepend = false } = {}) {
   $('connect-notebook').textContent = next.connected ? 'Kết nối lại' : 'Kết nối notebook';
   $('allow-execution').checked = next.allowExecution;
   if (!same || modelChanged) updateModelPicker();
+  loadProviderMetadata();
   updateControls();
   if (!next.messages.length) conversation.scrollTop = 0;
   else if (!prepend && (!same || nearBottom)) conversation.scrollTop = conversation.scrollHeight;
@@ -406,7 +455,7 @@ async function bindActiveTab() {
     try {
       const next = await client.request('bind', { url: notebook.url, title: notebook.title });
       if (sequence !== bindSequence) return;
-      renderSession(next); activity(next.busy ? 'Codex đang làm việc…' : 'Sẵn sàng');
+      renderSession(next); activity(next.busy ? providerName() + ' đang làm việc…' : 'Sẵn sàng');
     } catch (err) { error(err.message); }
   }
 }
@@ -421,7 +470,7 @@ async function openColabConnection(event) {
   activity('Chấp nhận yêu cầu kết nối MCP trong Colab nếu xuất hiện…');
 }
 
-async function connectBridge({ autoStart = false, manual = false } = {}) {
+async function connectBridge({ autoStart = true, manual = false } = {}) {
   clearTimeout(reconnectTimer);
   if (manual) await launcher.setPaused(false);
   if (launcher.paused) { bridgeStatus(false); activity('Bridge đã dừng · Bấm Khởi động bridge để dùng tiếp'); return; }
@@ -444,6 +493,10 @@ async function connectBridge({ autoStart = false, manual = false } = {}) {
       if (event.reason === 'user') await launcher.setPaused(true);
       clearTimeout(reconnectTimer); current.close(); bridgeStatus(false);
       activity(event.reason === 'idle' ? 'Bridge đã dừng khi không sử dụng' : 'Bridge đã dừng · Bấm Khởi động bridge để dùng tiếp');
+      if (!launcher.paused) {
+        activity(event.reason === 'restart' ? 'Bridge đang khởi động lại…' : 'Đang kết nối lại bridge…');
+        reconnectTimer = setTimeout(() => connectBridge(), 1000);
+      }
       return;
     }
     if (event.key !== notebook?.key) return;
@@ -493,24 +546,7 @@ async function connectBridge({ autoStart = false, manual = false } = {}) {
       : current.managed ? 'Bridge tự mở sẽ dừng sau 2 phút khi không còn sidebar và tác vụ. Chat được lưu trên máy này.'
         : 'Bridge đang chạy thủ công. Chat được lưu trên máy này, riêng cho từng notebook.';
     await bindActiveTab();
-    const results = await Promise.allSettled([current.request('account'), current.request('models')]);
-    if (client !== current || launcher.paused) return;
-    const [accountResult, modelsResult] = results;
-    if (accountResult.status === 'fulfilled') {
-      const account = accountResult.value;
-      $('account-status').textContent = account.loggedIn ? `ChatGPT${account.plan ? ' · ' + account.plan[0].toUpperCase() + account.plan.slice(1) : ''}` : 'Chưa đăng nhập';
-      if (!account.loggedIn) error('Chạy codex login trên máy bạn rồi kết nối lại.');
-    } else error(accountResult.reason.message);
-    if (modelsResult.status === 'fulfilled') {
-      models = modelsResult.value.map(model => ({
-        value: model.model || model.id,
-        label: model.displayName || model.model || model.id,
-        isDefault: model.isDefault,
-        defaultEffort: model.defaultReasoningEffort,
-        efforts: (model.supportedReasoningEfforts || []).filter(item => item.reasoningEffort),
-      })).filter(model => model.value);
-      updateModelPicker();
-    }
+    await loadProviderMetadata(current);
   } catch (err) {
     if (client !== current) return;
     bridgeStatus(false);
@@ -545,11 +581,11 @@ $('chat-form').addEventListener('submit', async event => {
   renderAttachments();
   updateControls();
   prompt.focus();
-  activity(files.length ? 'Đang gửi file…' : 'Codex đang làm việc…');
+  activity(files.length ? 'Đang gửi file…' : providerName() + ' đang làm việc…');
   try {
     const encoded = files.length ? await Promise.all(files.map(encodeFile)) : [];
     if (notebook?.key !== key || client !== connection || session?.chatId !== scope.chatId || session?.chatGeneration !== scope.chatGeneration) throw new Error('Kết nối hoặc tab chat đã thay đổi. Hãy gửi lại tin nhắn.');
-    await connection.request('send', { text: draft.trim(), model, effort, notebookKey: key, attachments: encoded, ...scope });
+    await connection.request('send', { text: draft.trim(), model, effort, ...(connection.supportsProviders ? { provider: provider() } : {}), notebookKey: key, attachments: encoded, ...scope });
   } catch (err) {
     if (notebook?.key !== key || session?.chatId !== scope.chatId) {
       const saved = drafts.get(cacheKey);
@@ -566,6 +602,20 @@ $('chat-form').addEventListener('submit', async event => {
   }
 });
 $('prompt').addEventListener('input', updateControls);
+for (const button of document.querySelectorAll('[data-provider]')) button.addEventListener('click', async () => {
+  const selected = button.dataset.provider;
+  if (selected === provider() || changingChat) return;
+  changingChat = true; updateControls(); $('error').hidden = true;
+  const connection = client, key = notebook?.key;
+  try {
+    const next = await requestChat('provider/select', { provider: selected });
+    if (client !== connection || notebook?.key !== key) return;
+    renderSession(next);
+    loadProviderMetadata(connection);
+  } catch (err) { error(err.message); }
+  finally { changingChat = false; updateControls(); }
+});
+$('reload-models').addEventListener('click', () => { $('error').hidden = true; loadProviderMetadata(client, { force: true }); });
 $('model').addEventListener('change', event => {
   const picker = event.currentTarget;
   pendingModel = picker.value;
@@ -678,7 +728,13 @@ $('settings-toggle').addEventListener('click', () => {
 $('reconnect').addEventListener('click', () => connectBridge({ manual: true }));
 $('start-bridge').addEventListener('click', () => connectBridge({ manual: true }));
 $('auto-start-bridge').addEventListener('change', async event => {
-  try { await launcher.setEnabled(event.target.checked); }
+  try {
+    await launcher.setEnabled(event.target.checked);
+    if (event.target.checked) {
+      await launcher.setPaused(false);
+      if (!client?.connected && !bridgeOperation) await connectBridge();
+    }
+  }
   catch (err) { event.target.checked = launcher.enabled; error(err.message); }
 });
 $('stop-bridge').addEventListener('click', async () => {

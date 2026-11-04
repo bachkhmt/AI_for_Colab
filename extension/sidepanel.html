@@ -69,10 +69,19 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>
           </button>
           <div id="model-settings" class="model-settings" role="group" aria-label="Model và effort" hidden>
+            <div class="provider-field">
+              <span id="provider-label">Nhà cung cấp</span>
+              <div class="provider-picker" role="group" aria-labelledby="provider-label">
+                <button type="button" data-provider="codex" aria-pressed="true">Codex</button>
+                <button type="button" data-provider="opencode" aria-pressed="false">OpenCode</button>
+              </div>
+              <p id="provider-help">Chuyển nhà cung cấp sẽ mở tab riêng nếu chat đã có nội dung.</p>
+              <div class="provider-model-status"><span id="provider-status" role="status"></span><button id="reload-models" type="button">Tải lại model</button></div>
+            </div>
             <div class="model-settings-header">
               <svg class="effort-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m13 2-9 12h7l-1 8 10-12h-7l1-8"/></svg>
               <strong id="effort-heading">Model</strong>
-              <select id="model" aria-label="Model Codex"><option value="">Model mặc định</option></select>
+              <select id="model" aria-label="Model"><option value="">Model mặc định</option></select>
               <button id="effort-reset" type="button" class="icon-button" aria-label="Khôi phục effort mặc định" title="Khôi phục effort mặc định" hidden>
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11a8 8 0 1 1 2 6m-2-6V5m0 6h6"/></svg>
               </button>
@@ -88,7 +97,7 @@
       </form>
       <div class="composer-meta">
         <div id="activity" class="activity" role="status"><span class="activity-dot" aria-hidden="true"></span><span id="activity-text">Sẵn sàng</span></div>
-        <label class="execution-control" title="Cho phép Codex chạy cell theo yêu cầu của bạn"><input id="allow-execution" type="checkbox" role="switch"><span class="toggle-track" aria-hidden="true"></span><span>Cho phép chạy cell</span></label>
+        <label class="execution-control" title="Cho phép trợ lý chạy cell theo yêu cầu của bạn"><input id="allow-execution" type="checkbox" role="switch"><span class="toggle-track" aria-hidden="true"></span><span>Cho phép chạy cell</span></label>
       </div>
     </footer>
   </div>

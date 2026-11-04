@@ -8,9 +8,13 @@ export class BridgeLauncher {
   }
   async load() {
     const [local, session] = await Promise.all([
-      this.storage?.local?.get('autoStartBridge') || {}, this.storage?.session?.get('bridgeStopped') || {},
+      this.storage?.local?.get('autoStartBridge') || {}, this.storage?.session?.get(['bridgeStopped', 'bridgeStopSource']) || {},
     ]);
-    this.enabled = local.autoStartBridge !== false; this.paused = session.bridgeStopped === true;
+    this.enabled = local.autoStartBridge !== false;
+    // Older versions also persisted maintenance shutdowns as user stops. Only
+    // retain a pause with an explicit user-intent marker after this migration.
+    this.paused = session.bridgeStopped === true && session.bridgeStopSource === 'sidebar';
+    if (session.bridgeStopped === true && !this.paused) await this.setPaused(false);
     this.listener = (changes, area) => {
       if (area === 'local' && changes.autoStartBridge) this.enabled = changes.autoStartBridge.newValue !== false;
       if (area === 'session' && changes.bridgeStopped) this.paused = changes.bridgeStopped.newValue === true;
@@ -24,7 +28,7 @@ export class BridgeLauncher {
     this.enabled = Boolean(value); this.onChange();
   }
   async setPaused(value) {
-    await this.storage?.session?.set({ bridgeStopped: Boolean(value) });
+    await this.storage?.session?.set({ bridgeStopped: Boolean(value), bridgeStopSource: value ? 'sidebar' : null });
     this.paused = Boolean(value); this.onChange();
   }
   async start({ manual = false } = {}) {

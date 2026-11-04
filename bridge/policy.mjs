@@ -54,8 +54,8 @@ export function dynamicTools() {
   ];
 }
 
-export function notebookInstructions(url) {
-  return `You are Codex, embedded in a Google Colab sidebar. Respond in Vietnamese unless the user asks otherwise.
+export function notebookInstructions(url, provider = 'codex') {
+  return `You are ${provider === 'opencode' ? 'OpenCode' : 'Codex'}, embedded in a Google Colab sidebar. Respond in Vietnamese unless the user asks otherwise.
 The only notebook you may access is ${notebookIdentity(url)}. The browser and Google Colab notebook are remote to your local filesystem.
 Use colab_list_tools and colab_call_tool for all notebook operations. Discover the exact tools and schemas; never invent tool names or arguments. If tools are unavailable, ask the user to click "Kết nối notebook". Never claim to have inspected or changed the notebook without a successful tool result.
 For an initial notebook overview, request at most 10 cells with an explicit range (get_cells uses inclusive cellIndexStart/cellIndexEnd) and includeOutputs:false. Read subsequent ranges as needed; never describe a partial read as the entire notebook. Fetch outputs only for specific relevant cells, or when explicitly requested by the user. Avoid unbounded whole-notebook reads with outputs.

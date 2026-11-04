@@ -2,13 +2,17 @@
 
 ## Hành vi
 
-Sidebar thử kết nối bridge có sẵn trước. Khi mở sidebar mà bridge chưa chạy và **Tự khởi động bridge** đang bật, sidebar gọi Native Messaging để mở bridge ngầm. Không gọi bộ khởi động trong service worker lúc Chrome khởi động, khi cài/Reload extension hoặc khi chỉ đổi tab.
+Sidebar thử kết nối bridge có sẵn trước. Khi mở sidebar mà bridge chưa chạy và **Tự khởi động bridge** đang bật, sidebar gọi Native Messaging để mở bridge ngầm. Nếu tiến trình bridge bị ngắt khi sidebar vẫn mở, lần kết nối lại cũng gọi bộ khởi động khi cần. Không gọi bộ khởi động trong service worker lúc Chrome khởi động, khi cài/Reload extension hoặc khi chỉ đổi tab.
 
 Bridge có sẵn được xác thực bằng pairing key trước khi dùng lại, đồng thời kiểm tra đúng bản cài. Mở nhiều sidebar không tạo nhiều bridge. Một khóa khởi động điều phối các yêu cầu đồng thời; khóa tiến trình tại server ngăn hai bản cùng ghi lịch sử. Khi bấm Khởi động ngay sau Dừng, bộ khởi động chờ phiên cũ đóng và nhả khóa trước khi mở phiên mới.
 
 **Tự khởi động bridge** lưu trong `chrome.storage.local`, áp dụng theo hồ sơ Chrome. Tắt không dừng bridge đang chạy. **Khởi động bridge** là thao tác chủ động nên dùng được cả khi công tắc tắt.
 
 **Dừng bridge** lưu trạng thái dừng tạm trong `chrome.storage.session`, phát thông báo cho mọi sidebar rồi dừng sau khi ghi lịch sử. Các sidebar còn mở không tự bật lại do timer kết nối. Mở sidebar mới trong cùng phiên Chrome cũng giữ trạng thái dừng. Bấm Khởi động/Kết nối lại để bỏ dừng tạm; khởi động lại Chrome, Reload/cập nhật hoặc tắt extension sẽ xóa vùng session. Muốn giữ tắt qua các phiên, dùng công tắc tự khởi động. [Vòng đời storage.session](https://developer.chrome.com/docs/extensions/reference/api/storage#session)
+
+Trạng thái dừng chủ động có thêm dấu `bridgeStopSource: "sidebar"`. Các dấu dừng cũ không có nguồn được xóa một lần khi tải sidebar, vì bản cũ có thể ghi nhầm thao tác bảo trì thành yêu cầu dừng của người dùng. Bật lại công tắc **Tự khởi động bridge** cũng bỏ dừng tạm và mở bridge nếu đang offline.
+
+Khi cập nhật mã nguồn, dùng `npm.cmd run restart:bridge` để khởi động lại mà không ghi trạng thái dừng chủ động. Server phát lý do `restart`, các sidebar tự kết nối lại và dùng chung tiến trình mới. Bấm **Dừng bridge** hoặc chạy lệnh dừng thủ công vẫn phát lý do `user` và giữ nguyên hành vi dừng chủ động. Khởi động lại bị từ chối khi đang có tác vụ, giống quy tắc của nút Dừng.
 
 Server từ chối Dừng nếu bất kỳ notebook nào còn lượt chạy, đang chuẩn bị gửi hoặc đang kết nối/tải lịch sử. Nút Dừng trong ô chat vẫn chỉ ngắt lượt trả lời; nút Dừng bridge trong Thiết lập dừng dịch vụ dùng chung trên máy.
 
@@ -49,7 +53,7 @@ Unit/browser/server integration bao phủ frame native phân mảnh/hỏng/quá 
 
 Smoke trên Windows dùng Chromium và extension thật, gọi host native đã đăng ký trong HKCU để mở bridge ngầm. Kiểm tra Chrome mở lên chưa chạy bridge; mở sidebar mới chạy; hai sidebar dùng cùng instance; Dừng tác động toàn bộ; mở lại vẫn dừng; Khởi động chủ động vẫn hoạt động khi công tắc tắt. Smoke này không bind notebook hoặc gửi lượt model.
 
-Kết quả trên máy Windows ngày 04/11/2026: **79 test đạt, không bỏ qua test**; smoke tự khởi động thật và smoke tiện ích + Codex thật với notebook giả lập đều đạt. Bản ZIP đã kiểm tra chứa đủ bộ cài/gỡ và module mới, không chứa `.state/` hoặc `extension/local-config.js`.
+Đợt kiểm tra ngày 05/11/2026: **120 test đạt, không bỏ qua test**. Bổ sung hồi phục sau bảo trì, tự mở lại sau khi tiến trình bị ngắt, xóa trạng thái dừng cũ, bật lại công tắc và adapter OpenCode v2. Smoke tự khởi động dùng Chromium + native host Windows thật; smoke chat dùng Codex thật với notebook giả lập; smoke OpenCode dùng CLI v2 thật với model và notebook giả lập trên localhost. Kiểm tra khóa ghi dùng hai Codex app-server thật. Không thao tác notebook thật của người dùng.
 
 Giao diện kiểm tra ở 320/390/600 px, sáng/tối, ảnh nằm trong `test-results/sidebar-autostart-*.png`. Hướng app `framed-sheet`, seed `1027715815`, giữ palette emerald và typography hiện tại; chỉ thêm một hàng công tắc cùng các hành động trong Thiết lập, không đổi bố cục chat. Câu hỏi chính của khu vực này: bridge đang dùng có thể khởi động/dừng theo ý người dùng hay không. Không dùng số liệu giả hoặc đổi màu code.
 

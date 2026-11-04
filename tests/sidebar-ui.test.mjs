@@ -14,7 +14,7 @@ const messages = count => Array.from({ length: count }, (_, index) => ({
   id: String(index), role: index % 2 ? 'assistant' : 'user', text: 'Message ' + index,
 }));
 
-async function panel(t, history = messages(2), { offline = false, autoStart = true, paused = false, nativeError } = {}) {
+async function panel(t, history = messages(2), { offline = false, autoStart = true, paused = false, legacyPause = false, nativeError, providers = false } = {}) {
   const page = await browser.newPage({ viewport: { width: 390, height: 820 } });
   page.setDefaultTimeout(3000);
   t.after(() => page.close());
@@ -28,10 +28,10 @@ async function panel(t, history = messages(2), { offline = false, autoStart = tr
     if (nativeError) throw new Error(nativeError);
     available = true; return { ok: true, running: true };
   });
-  await page.addInitScript(({ url, autoStart, paused }) => {
+  await page.addInitScript(({ url, autoStart, paused, legacyPause }) => {
     window.activeNotebook = url;
     window.localPreferences = { autoStartBridge: autoStart };
-    window.sessionPreferences = { bridgeStopped: paused };
+    window.sessionPreferences = { bridgeStopped: paused || legacyPause, ...(paused ? { bridgeStopSource: 'sidebar' } : {}) };
     const storageListeners = new Set();
     const area = (name, data) => ({
       get: async () => ({ ...data }),
@@ -59,7 +59,7 @@ async function panel(t, history = messages(2), { offline = false, autoStart = tr
       window.timeoutBudgets.push(milliseconds);
       return originalTimeout(callback, milliseconds, ...args);
     };
-  }, { url: alpha, autoStart, paused });
+  }, { url: alpha, autoStart, paused, legacyPause });
   await page.route('http://sidebar.test/**', async route => {
     const filename = new URL(route.request().url()).pathname.slice(1);
     const contentType = { css: 'text/css', js: 'text/javascript', html: 'text/html' }[filename.split('.').at(-1)];
@@ -90,7 +90,7 @@ async function panel(t, history = messages(2), { offline = false, autoStart = tr
         return;
       }
       let result = {
-        auth: { attachments: true, bridgeControl: true, chatTabs: true, managed: true }, account: { loggedIn: true },
+        auth: { attachments: true, bridgeControl: true, chatTabs: true, providers, managed: true }, account: { loggedIn: true },
         bind: state, models: [{ model: 'model', displayName: 'Test model' }], connect: {}, send: {},
       }[method];
       if (method === 'status') { const { messages, hasMore, ...status } = state; result = status; }
@@ -110,7 +110,9 @@ async function panel(t, history = messages(2), { offline = false, autoStart = tr
   await page.goto('http://sidebar.test/sidepanel.html');
   if (offline && (!autoStart || paused || nativeError)) await page.waitForFunction(() => document.querySelector('#bridge-status').textContent === 'Offline' && !document.querySelector('#start-bridge').disabled);
   else await page.waitForFunction(() => document.querySelector('#account-status').textContent === 'ChatGPT');
-  return { page, requests, handlers, states, nativeRequests, emit: event => socket.send(JSON.stringify({ event: { key: alpha, ...event } })) };
+  return { page, requests, handlers, states, nativeRequests,
+    setAvailable: value => { available = value; }, disconnect: () => socket.close({ code: 1011, reason: 'Fixture crash' }),
+    emit: event => socket.send(JSON.stringify({ event: { key: alpha, ...event } })) };
 }
 
 test('unchanged state and compact status preserve message DOM and text selection', async t => {
@@ -142,6 +144,98 @@ function chatHandlers({ handlers, states }) {
   handlers.set('chat/new', () => select('second'));
   handlers.set('chat/select', params => select(params.targetChatId));
 }
+
+function providerHandlers(app) {
+  const { handlers, states } = app;
+  const original = structuredClone(states.get(alpha));
+  handlers.set('provider/select', ({ provider }) => {
+    const next = { ...original, provider, model: null, effort: undefined, threadId: null, chatId: 'opencode', messages: [],
+      chatGeneration: 1, chatTabs: [...original.chatTabs, { id: 'opencode', title: 'Chat 2' }] };
+    states.set(alpha, next); return { result: next };
+  });
+  handlers.set('chat/select', () => { const next = { ...original, chatGeneration: 2 }; states.set(alpha, next); return { result: next }; });
+  handlers.set('account', () => ({ result: { loggedIn: true } }));
+  handlers.set('models', ({ provider }) => ({ result: provider === 'opencode'
+    ? [{ model: 'test/notebook', displayName: 'Test · Notebook', isDefault: true, supportedReasoningEfforts: [{ reasoningEffort: 'high' }] }]
+    : [{ model: 'model', displayName: 'Test model' }] }));
+}
+
+test('provider buttons keep Codex default and switch OpenCode models, sends and chat histories', async t => {
+  const app = await panel(t, messages(2), { providers: true }); const { page, requests } = app;
+  providerHandlers(app);
+  assert.equal(requests.some(r => r.params?.provider === 'opencode'), false);
+  await page.locator('#prompt').fill('Codex draft');
+  await page.locator('#model-toggle').click();
+  assert.equal(await page.locator('[data-provider="codex"]').getAttribute('aria-pressed'), 'true');
+  await page.locator('[data-provider="opencode"]').click();
+  await page.waitForFunction(() => document.querySelector('#model').value === 'test/notebook' && !document.querySelector('#model').disabled);
+  assert.equal(await page.locator('[data-provider="opencode"]').getAttribute('aria-pressed'), 'true');
+  assert.equal(await page.locator('#prompt').getAttribute('placeholder'), 'Nhắn cho OpenCode…');
+  assert.equal(await page.locator('#prompt').inputValue(), '');
+  assert.equal(await page.locator('.message').count(), 0);
+  await page.locator('#prompt').fill('OpenCode message');
+  await page.locator('#send').click();
+  await page.waitForFunction(() => !document.querySelector('#model').disabled);
+  const sent = requests.find(r => r.method === 'send');
+  assert.equal(sent.params.provider, 'opencode'); assert.equal(sent.params.model, 'test/notebook');
+  assert.equal(sent.params.effort, 'high');
+  await page.getByRole('tab', { name: 'Chat 1', exact: true }).click();
+  await page.waitForFunction(() => document.querySelector('#model').value === 'model');
+  assert.equal(await page.locator('#prompt').inputValue(), 'Codex draft');
+  assert.equal(await page.locator('.message').count(), 2);
+  assert.equal(await page.locator('#prompt').getAttribute('placeholder'), 'Nhắn cho Codex…');
+});
+
+test('OpenCode loading and missing CLI show feedback and allow retry or switching back', async t => {
+  const app = await panel(t, [], { providers: true }); const { page, handlers } = app;
+  providerHandlers(app);
+  let resolveModels;
+  handlers.set('models', () => new Promise(resolve => { resolveModels = resolve; }));
+  await page.locator('#model-toggle').click();
+  await page.locator('[data-provider="opencode"]').click();
+  await page.waitForFunction(() => document.querySelector('#provider-status').textContent === 'Đang tải model…');
+  assert.equal(await page.locator('#model').isDisabled(), true);
+  await page.locator('#prompt').fill('Hello');
+  assert.equal(await page.locator('#send').isDisabled(), true);
+  resolveModels({ error: { message: 'Chưa tìm thấy OpenCode. Cài bằng npm install -g @opencode/cli' } });
+  await page.waitForFunction(() => document.querySelector('#provider-status').textContent === 'Không tải được model');
+  assert.match(await page.locator('#error-text').textContent(), /npm install -g @opencode\/cli/);
+  handlers.set('models', () => ({ result: [{ model: 'test/notebook', displayName: 'Test model' }] }));
+  await page.locator('#model-toggle').click();
+  await page.locator('#reload-models').click();
+  await page.waitForFunction(() => document.querySelector('#model').value === 'test/notebook');
+  assert.equal(await page.locator('#send').isDisabled(), false);
+});
+
+test('provider controls fit narrow light and dark panels with keyboard focus', async t => {
+  const app = await panel(t, [], { providers: true }); const { page } = app; providerHandlers(app);
+  await page.locator('#model-toggle').click();
+  await page.locator('[data-provider="codex"]').focus(); await page.keyboard.press('Tab');
+  assert.equal(await page.locator('[data-provider="opencode"]').evaluate(el => el === document.activeElement), true);
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => document.querySelector('#model').value === 'test/notebook');
+  for (const colorScheme of ['light', 'dark']) for (const width of [320, 390, 600]) {
+    await page.emulateMedia({ colorScheme }); await page.setViewportSize({ width, height: 820 });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    await mkdir(new URL('../test-results/', import.meta.url), { recursive: true });
+    await page.screenshot({ path: fileURLToPath(new URL(`../test-results/provider-${colorScheme}-${width}.png`, import.meta.url)) });
+  }
+});
+
+test('switching back during OpenCode model loading ignores the late catalog response', async t => {
+  const app = await panel(t, [], { providers: true }); const { page, handlers } = app; providerHandlers(app);
+  let finishOpenCode;
+  handlers.set('models', ({ provider }) => provider === 'opencode' ? new Promise(resolve => { finishOpenCode = resolve; })
+    : { result: [{ model: 'model', displayName: 'Test model', isDefault: true }] });
+  await page.locator('#model-toggle').click(); await page.locator('[data-provider="opencode"]').click();
+  await page.waitForFunction(() => document.querySelector('#provider-status').textContent === 'Đang tải model…');
+  await page.locator('[data-provider="codex"]').click();
+  await page.waitForFunction(() => document.querySelector('#account-status').textContent === 'ChatGPT' && document.querySelector('#model').value === 'model');
+  finishOpenCode({ result: [{ model: 'stale/opencode', displayName: 'Stale OpenCode', isDefault: true }] });
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
+  assert.equal(await page.locator('#model').inputValue(), 'model');
+  assert.equal(await page.locator('[data-provider="codex"]').getAttribute('aria-pressed'), 'true');
+});
 
 test('chat tabs preserve messages and independent text/files while opening a fresh chat', async t => {
   const app = await panel(t); const { page, requests } = app;
@@ -566,4 +660,36 @@ test('missing native helper shows installation guidance and rejected Stop restor
   assert.equal(await page.evaluate(() => window.sessionPreferences.bridgeStopped), false);
   assert.equal(await page.locator('#bridge-status').textContent(), 'Local');
   assert.equal(await page.locator('#stop-bridge').isEnabled(), true);
+});
+
+test('legacy maintenance stop does not prevent autostart on the next sidebar open', async t => {
+  const { page, nativeRequests } = await panel(t, [], { offline: true, legacyPause: true });
+  assert.equal(nativeRequests.length, 1);
+  assert.equal(await page.evaluate(() => window.sessionPreferences.bridgeStopped), false);
+  assert.equal(await page.locator('#bridge-status').textContent(), 'Local');
+});
+
+test('maintenance restart reconnects automatically without saving a user pause', async t => {
+  const { page, nativeRequests, emit, setAvailable } = await panel(t, []);
+  setAvailable(false); emit({ type: 'bridge/stopping', reason: 'restart' });
+  await page.waitForFunction(() => document.querySelector('#bridge-status').textContent === 'Offline');
+  await page.waitForFunction(() => document.querySelector('#bridge-status').textContent === 'Local');
+  assert.equal(nativeRequests.length, 1);
+  assert.notEqual(await page.evaluate(() => window.sessionPreferences.bridgeStopped), true);
+});
+
+test('unexpected bridge exit invokes the native launcher again when autostart is enabled', async t => {
+  const { page, nativeRequests, disconnect, setAvailable } = await panel(t, []);
+  setAvailable(false); disconnect();
+  await page.waitForFunction(() => document.querySelector('#bridge-status').textContent === 'Offline');
+  await page.waitForFunction(() => document.querySelector('#bridge-status').textContent === 'Local', {}, { timeout: 9000 });
+  assert.equal(nativeRequests.length, 1);
+});
+
+test('turning autostart on resumes an explicitly stopped offline bridge', async t => {
+  const { page, nativeRequests } = await panel(t, [], { offline: true, autoStart: false, paused: true });
+  await page.locator('#settings-toggle').click(); await page.locator('#auto-start-bridge').check();
+  await page.waitForFunction(() => document.querySelector('#bridge-status').textContent === 'Local');
+  assert.equal(nativeRequests.length, 1);
+  assert.equal(await page.evaluate(() => window.sessionPreferences.bridgeStopped), false);
 });

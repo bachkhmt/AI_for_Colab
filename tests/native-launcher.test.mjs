@@ -91,6 +91,21 @@ test('manual bridge is reused without idle shutdown; managed bridge stops after 
   assert.equal(await probeBridge(config, root), null);
 });
 
+test('maintenance restart broadcasts restart, replaces the instance and preserves the bridge configuration', { timeout: 15000 }, async t => {
+  const { stateDir, config, start } = await fixture(t); await start();
+  const launcher = new NativeLauncher(root, { stateDir, spawnBridge: () => start() });
+  const before = await launcher.execute('status');
+  const socket = new WebSocket(`ws://127.0.0.1:${config.port}/bridge`); await once(socket, 'open');
+  const authenticated = once(socket, 'message'); socket.send(JSON.stringify({ id: 1, method: 'auth', params: { token: config.token } })); await authenticated;
+  const events = []; socket.on('message', data => events.push(JSON.parse(data)));
+  const closed = once(socket, 'close');
+  const after = await launcher.execute('restart'); await closed;
+  assert.notEqual(after.instanceId, before.instanceId);
+  assert.equal(after.running, true);
+  assert.ok(events.some(item => item.event?.type === 'bridge/stopping' && item.event.reason === 'restart'));
+  assert.deepEqual(JSON.parse(await readFile(path.join(stateDir, 'config.json'), 'utf8')), config);
+});
+
 test('bridge Stop is rejected while another notebook prepares a turn, without issuing a model call', { timeout: 15000 }, async t => {
   const { config, start } = await fixture(t); const child = await start(false);
   const socket = new WebSocket(`ws://127.0.0.1:${config.port}/bridge`); await once(socket, 'open');

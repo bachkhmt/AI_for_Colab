@@ -33,6 +33,7 @@ export class BridgeClient extends EventTarget {
     this.supportsAttachments = capabilities?.attachments === true;
     this.supportsControl = capabilities?.bridgeControl === true;
     this.supportsChatTabs = capabilities?.chatTabs === true;
+    this.supportsProviders = capabilities?.providers === true;
     this.managed = capabilities?.managed === true;
     this.connected = true;
   }
