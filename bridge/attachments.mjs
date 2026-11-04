@@ -36,6 +36,31 @@ function decodeText(bytes) {
   return text;
 }
 
+function notebookPreview(bytes) {
+  const notebook = JSON.parse(decodeText(bytes));
+  if (!Array.isArray(notebook.cells)) throw new Error('Notebook thiếu danh sách cell.');
+  const sections = [];
+  let length = 0;
+  let cellsRead = 0;
+  let truncated = false;
+  for (const [index, cell] of notebook.cells.entries()) {
+    if (!['code', 'markdown', 'raw'].includes(cell.cell_type)) continue;
+    const source = Array.isArray(cell.source) ? cell.source.join('') : cell.source;
+    if (typeof source !== 'string') throw new Error('Nội dung cell không hợp lệ.');
+    const header = `[Cell ${index} · ${cell.cell_type}]\n`;
+    const remaining = PREVIEW_CHARS - length - header.length - (sections.length ? 2 : 0);
+    if (remaining <= 0) { truncated = true; break; }
+    const excerpt = source.slice(0, Math.min(2000, remaining));
+    truncated ||= excerpt.length < source.length;
+    const section = header + excerpt;
+    length += section.length + (sections.length ? 2 : 0);
+    sections.push(section);
+    cellsRead++;
+  }
+  return { text: sections.join('\n\n'), cellCount: notebook.cells.length, cellsRead,
+    outputsIncluded: false, truncated: truncated || cellsRead < notebook.cells.length };
+}
+
 async function readEntry(zip, entry) {
   const stream = await zip.openReadStreamPromise(entry);
   const chunks = [];
@@ -151,7 +176,8 @@ export async function attachmentInput(files) {
         input.push(textInput('Attached image: ' + JSON.stringify(name)), { type: 'image', url: imageUrl(file) });
       } else {
         let preview;
-        if (kind === 'zip') preview = await zipPreview(bytes);
+        if (fileExtension(name) === 'ipynb') preview = notebookPreview(bytes);
+        else if (kind === 'zip') preview = await zipPreview(bytes);
         else if (kind === 'pdf') preview = await pdfPreview(bytes);
         else {
           const text = kind === 'docx' ? await docxText(bytes) : decodeText(bytes);

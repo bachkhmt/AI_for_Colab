@@ -81,7 +81,8 @@ wss.on('connection', (ws, request) => {
         else if (method === 'interrupt') result = await service.interrupt(session);
         else if (method === 'reset') result = await service.reset(session);
         else if (method === 'execution') { session.allowExecution = params.enabled === true; service.publish(session); result = { enabled: session.allowExecution }; }
-        else if (method === 'status') { if (session.worker && !session.connecting && !session.busy) await service.listTools(session, { refresh: true }); result = service.snapshot(session); }
+        else if (method === 'status') result = await service.status(session);
+        else if (method === 'history') result = service.history(session, params);
         else throw new Error(`Unknown method: ${method}`);
       }
       send(ws, { id, result });

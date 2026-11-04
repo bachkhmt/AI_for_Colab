@@ -1,6 +1,7 @@
 import { BridgeClient } from './bridge-client.js';
 import { renderMarkdown } from './render.js';
 import { acceptedExtensions, attachmentKind, MAX_FILES, MAX_FILE_BYTES } from './attachment-formats.js';
+import { CONNECTION_REQUEST_TIMEOUT_MS } from './connection-policy.js';
 
 const $ = id => document.getElementById(id);
 let client, session, notebook, bindSequence = 0, reconnectTimer, connecting = false;
@@ -11,6 +12,10 @@ let pendingModel;
 let pendingEffort;
 let effortOptions = [];
 const rendered = new Map();
+const renderedText = new WeakMap();
+const drafts = new Map();
+const pendingRenders = new Set();
+let renderFrame, polling = false, sessionVersion = 0;
 const config = window.COLAB_CODEX_CONFIG;
 
 function identity(url) {
@@ -18,6 +23,40 @@ function identity(url) {
 }
 function error(message) { $('error-text').textContent = message; $('error').hidden = false; }
 function activity(message) { $('activity-text').textContent = message; }
+
+function saveDraft(key) {
+  drafts.set(key, { text: $('prompt').value, attachments, model: pendingModel, effort: pendingEffort,
+    start: $('prompt').selectionStart, end: $('prompt').selectionEnd });
+}
+
+function restoreDraft(key) {
+  const draft = drafts.get(key);
+  $('prompt').value = draft?.text || '';
+  $('prompt').setSelectionRange(draft?.start || 0, draft?.end || 0);
+  attachments = draft?.attachments || [];
+  pendingModel = draft?.model;
+  pendingEffort = draft?.effort;
+  renderAttachments();
+}
+
+function scheduleMessageRender(id) {
+  pendingRenders.add(id);
+  if (renderFrame !== undefined) return;
+  const key = notebook?.key;
+  renderFrame = requestAnimationFrame(() => {
+    renderFrame = undefined;
+    const ids = [...pendingRenders];
+    pendingRenders.clear();
+    if (session?.key !== key || notebook?.key !== key) return;
+    const conversation = $('conversation');
+    const nearBottom = conversation.scrollHeight - conversation.scrollTop - conversation.clientHeight < 90;
+    for (const messageId of ids) {
+      const message = session.messages.find(item => item.id === messageId);
+      if (message) renderMessage(message);
+    }
+    if (nearBottom) conversation.scrollTop = conversation.scrollHeight;
+  });
+}
 function renderEffort() {
   const slider = $('effort');
   const current = effortOptions[Number(slider.value)];
@@ -167,12 +206,22 @@ function renderMessage(message) {
     rendered.set(message.id, container);
   }
   container.classList.toggle('failed', !!message.failed);
-  renderMarkdown(container.querySelector('.message-body'), message.text);
+  if (renderedText.get(container) !== message.text) {
+    renderMarkdown(container.querySelector('.message-body'), message.text);
+    renderedText.set(container, message.text);
+  }
 }
 
-function renderSession(next) {
+function renderSession(next, { prepend = false } = {}) {
+  sessionVersion++;
   const same = session?.key === next.key;
   const modelChanged = session?.model !== next.model || session?.effort !== next.effort;
+  const reset = same && session.threadId && next.threadId === null;
+  if (same && !next.messages) next = { ...session, ...next };
+  else if (same && !reset && !prepend && next.messages.length) {
+    const overlap = session.messages.findIndex(message => message.id === next.messages[0].id);
+    if (overlap > 0) next = { ...next, messages: [...session.messages.slice(0, overlap), ...next.messages].slice(-300), hasMore: session.hasMore };
+  }
   const conversation = $('conversation');
   const nearBottom = conversation.scrollHeight - conversation.scrollTop - conversation.clientHeight < 90;
   if (!same) { rendered.clear(); $('messages').replaceChildren(); }
@@ -181,7 +230,15 @@ function renderSession(next) {
   if (pendingEffort?.model === next.model && pendingEffort?.value === next.effort) pendingEffort = undefined;
   const ids = new Set(next.messages.map(message => message.id));
   for (const [id, element] of rendered) if (!ids.has(id)) { element.remove(); rendered.delete(id); }
-  for (const message of next.messages) renderMessage(message);
+  let previous;
+  for (const message of next.messages) {
+    renderMessage(message);
+    const node = rendered.get(message.id);
+    const expected = previous ? previous.nextSibling : $('messages').firstChild;
+    if (node !== expected) $('messages').insertBefore(node, expected);
+    previous = node;
+  }
+  $('load-history').hidden = !next.hasMore;
   $('welcome').hidden = next.messages.length > 0;
   $('notebook-title').textContent = next.title.replace(/ - Colab$/, '');
   $('notebook-state').textContent = next.connected ? 'Đã kết nối' : 'Chưa kết nối';
@@ -191,7 +248,7 @@ function renderSession(next) {
   if (!same || modelChanged) updateModelPicker();
   updateControls();
   if (!next.messages.length) conversation.scrollTop = 0;
-  else if (!same || nearBottom) conversation.scrollTop = conversation.scrollHeight;
+  else if (!prepend && (!same || nearBottom)) conversation.scrollTop = conversation.scrollHeight;
 }
 
 async function bindActiveTab() {
@@ -201,15 +258,18 @@ async function bindActiveTab() {
   const key = identity(tab?.url);
   const previousKey = notebook?.key;
   if (previousKey && previousKey !== key) {
-    $('prompt').value = '';
-    attachments = [];
-    pendingModel = undefined;
-    pendingEffort = undefined;
-    renderAttachments();
+    saveDraft(previousKey);
+  }
+  if (previousKey !== key) {
+    if (renderFrame !== undefined) cancelAnimationFrame(renderFrame);
+    renderFrame = undefined;
+    pendingRenders.clear();
+    restoreDraft(key);
   }
   if (!key) {
     if (client?.connected && notebook) client.request('unbind').catch(() => {});
     notebook = null; session = null; rendered.clear(); $('messages').replaceChildren(); $('welcome').hidden = false;
+    $('load-history').hidden = true;
     updateModelPicker();
     $('notebook-title').textContent = 'Mở một notebook Colab'; $('notebook-state').textContent = 'Chọn notebook để bắt đầu'; $('notebook-dot').classList.remove('online'); updateControls(); return;
   }
@@ -255,12 +315,16 @@ async function connectBridge() {
     if (event.type === 'state') renderSession(event.session);
     else if (event.type === 'delta') {
       if (!session) return;
-      const conversation = $('conversation');
-      const nearBottom = conversation.scrollHeight - conversation.scrollTop - conversation.clientHeight < 90;
+      sessionVersion++;
       let message = session.messages.find(item => item.id === event.id);
       if (!message) { message = { id: event.id, role: 'assistant', text: '' }; session.messages.push(message); }
-      message.text += event.delta; renderMessage(message); $('welcome').hidden = true;
-      if (nearBottom) conversation.scrollTop = conversation.scrollHeight;
+      message.text += event.delta;
+      if (session.messages.length > 300) {
+        const removed = session.messages.splice(0, session.messages.length - 300);
+        for (const item of removed) { rendered.get(item.id)?.remove(); rendered.delete(item.id); }
+      }
+      scheduleMessageRender(message.id);
+      $('welcome').hidden = true;
     } else if (event.type === 'activity') activity(event.message);
     else if (event.type === 'error') error(event.message);
     else if (event.type === 'colab/open') { try { await openColabConnection(event); } catch (err) { error(err.message); } }
@@ -313,7 +377,9 @@ $('chat-form').addEventListener('submit', async event => {
   $('error').hidden = true;
   prompt.value = '';
   attachments = [];
+  drafts.delete(key);
   renderAttachments();
+  updateControls();
   prompt.focus();
   activity(files.length ? 'Đang gửi file…' : 'Codex đang làm việc…');
   try {
@@ -321,13 +387,18 @@ $('chat-form').addEventListener('submit', async event => {
     if (notebook?.key !== key || client !== connection) throw new Error('Kết nối đã thay đổi. Hãy gửi lại tin nhắn.');
     await connection.request('send', { text: draft.trim(), model, effort, notebookKey: key, attachments: encoded });
   } catch (err) {
-    if (notebook?.key !== key) return;
+    if (notebook?.key !== key) {
+      const saved = drafts.get(key);
+      if (!saved?.text && !saved?.attachments.length) drafts.set(key, { text: draft, attachments: files });
+      return;
+    }
     error(err.message);
     if (!prompt.value) prompt.value = draft;
     attachments = files;
   } finally {
     sending = false;
     renderAttachments();
+    updateControls();
   }
 });
 $('prompt').addEventListener('input', updateControls);
@@ -389,10 +460,30 @@ $('chat-form').addEventListener('drop', event => {
   $('prompt').focus();
 });
 $('prompt').addEventListener('keydown', event => { if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); if (!$('send').disabled) $('chat-form').requestSubmit(); } });
+$('load-history').addEventListener('click', async () => {
+  const key = notebook?.key;
+  const threadId = session?.threadId;
+  const connection = client;
+  const button = $('load-history');
+  button.disabled = true;
+  try {
+    const result = await connection.request('history', { before: session.messages[0]?.id });
+    if (notebook?.key !== key || client !== connection || session?.threadId !== threadId ||
+        result.key !== key || result.threadId !== threadId) return;
+    const conversation = $('conversation');
+    const height = conversation.scrollHeight;
+    const top = conversation.scrollTop;
+    const ids = new Set(session.messages.map(message => message.id));
+    renderSession({ ...session, messages: [...result.messages.filter(message => !ids.has(message.id)), ...session.messages],
+      hasMore: result.hasMore }, { prepend: true });
+    conversation.scrollTop = top + conversation.scrollHeight - height;
+  } catch (err) { if (notebook?.key === key && client === connection) error(err.message); }
+  finally { button.disabled = false; }
+});
 $('connect-notebook').addEventListener('click', async () => {
   connecting = true; updateControls(); $('error').hidden = true;
   activity('Đang chuẩn bị kết nối notebook…');
-  try { await client.request('connect'); } catch (err) { error(err.message); }
+  try { await client.request('connect', {}, CONNECTION_REQUEST_TIMEOUT_MS); } catch (err) { error(err.message); }
   finally { connecting = false; updateControls(); }
 });
 $('stop').addEventListener('click', async () => { try { await client.request('interrupt'); } catch (err) { error(err.message); } });
@@ -422,7 +513,15 @@ chrome.tabs.onActivated.addListener(bindActiveTab);
 chrome.tabs.onUpdated.addListener((tabId, change) => { if (tabId === notebook?.tabId && (change.url || change.title || change.status === 'complete')) bindActiveTab(); });
 chrome.tabs.onRemoved.addListener(tabId => { if (tabId === notebook?.tabId) bindActiveTab(); });
 setInterval(async () => {
-  if (!client?.connected || !session || session.busy || connecting) return;
-  try { const next = await client.request('status', {}, 10_000); if (next.key === notebook?.key) renderSession(next); } catch { /* Next status or reconnect will recover. */ }
+  if (!client?.connected || !session || session.busy || connecting || polling || document.hidden) return;
+  const connection = client;
+  const version = sessionVersion;
+  const sequence = bindSequence;
+  polling = true;
+  try {
+    const next = await connection.request('status', {}, 12_000);
+    if (client === connection && next.key === notebook?.key && sessionVersion === version && bindSequence === sequence) renderSession(next);
+  } catch { /* Next status or reconnect will recover. */ }
+  finally { polling = false; }
 }, 15_000);
 connectBridge();

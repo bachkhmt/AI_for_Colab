@@ -1,0 +1,249 @@
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
+import { chromium } from 'playwright';
+
+let browser;
+before(async () => { browser = await chromium.launch({ channel: 'chromium' }); });
+after(async () => { await browser?.close(); });
+const alpha = 'https://colab.research.google.com/drive/alpha';
+const bravo = 'https://colab.research.google.com/drive/bravo';
+const messages = count => Array.from({ length: count }, (_, index) => ({
+  id: String(index), role: index % 2 ? 'assistant' : 'user', text: 'Message ' + index,
+}));
+
+async function panel(t, history = messages(2)) {
+  const page = await browser.newPage({ viewport: { width: 390, height: 820 } });
+  page.setDefaultTimeout(3000);
+  t.after(() => page.close());
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  t.after(() => assert.deepEqual(errors, []));
+  await page.addInitScript(url => {
+    window.activeNotebook = url;
+    const listeners = [];
+    const event = { addListener() {} };
+    window.chrome.tabs = {
+      query: async () => [{ id: 1, url: window.activeNotebook, title: window.activeNotebook.endsWith('alpha') ? 'Alpha' : 'Bravo' }],
+      onActivated: { addListener(callback) { listeners.push(callback); } },
+      onUpdated: event, onRemoved: event,
+    };
+    window.switchNotebook = async url => { window.activeNotebook = url; await Promise.all(listeners.map(callback => callback())); };
+    window.setInterval = callback => { window.pollStatus = callback; return 1; };
+    const originalTimeout = window.setTimeout;
+    window.timeoutBudgets = [];
+    window.setTimeout = (callback, milliseconds, ...args) => {
+      window.timeoutBudgets.push(milliseconds);
+      return originalTimeout(callback, milliseconds, ...args);
+    };
+  }, alpha);
+  await page.route('http://sidebar.test/**', async route => {
+    const filename = new URL(route.request().url()).pathname.slice(1);
+    const contentType = { css: 'text/css', js: 'text/javascript', html: 'text/html' }[filename.split('.').at(-1)];
+    if (!contentType || filename.includes('..')) return route.abort();
+    const body = filename === 'local-config.js' ? 'window.COLAB_CODEX_CONFIG={port:8766,token:"test"}' :
+      await readFile(new URL('../extension/' + filename, import.meta.url));
+    await route.fulfill({ contentType, body });
+  });
+  let socket, boundKey = alpha;
+  const requests = [];
+  const handlers = new Map();
+  const states = new Map([alpha, bravo].map((key, index) => [key, {
+    key, title: index ? 'Bravo' : 'Alpha', threadId: key, messages: index ? [] : history.slice(-50),
+    hasMore: !index && history.length > 50, connected: true, allowExecution: false, busy: false, model: 'model',
+  }]));
+  await page.routeWebSocket('ws://127.0.0.1:8766/bridge', ws => {
+    socket = ws;
+    ws.onMessage(async raw => {
+      const { id, method, params } = JSON.parse(raw);
+      requests.push({ method, params });
+      if (method === 'bind') boundKey = params.url;
+      const state = states.get(boundKey);
+      if (handlers.has(method)) {
+        const response = await handlers.get(method)(params, state);
+        ws.send(JSON.stringify({ id, ...response }));
+        return;
+      }
+      let result = {
+        auth: { attachments: true }, account: { loggedIn: true },
+        bind: state, models: [{ model: 'model', displayName: 'Test model' }], connect: {}, send: {},
+      }[method];
+      if (method === 'status') { const { messages, hasMore, ...status } = state; result = status; }
+      if (method === 'history') {
+        const end = history.findIndex(message => message.id === params.before);
+        result = { key: boundKey, threadId: state.threadId, messages: history.slice(Math.max(0, end - 50), end), hasMore: end > 50 };
+      }
+      ws.send(JSON.stringify({ id, result }));
+    });
+  });
+  await page.goto('http://sidebar.test/sidepanel.html');
+  await page.waitForFunction(() => document.querySelector('#account-status').textContent === 'ChatGPT');
+  return { page, requests, handlers, states, emit: event => socket.send(JSON.stringify({ event: { key: alpha, ...event } })) };
+}
+
+test('unchanged state and compact status preserve message DOM and text selection', async t => {
+  const { page, emit, states } = await panel(t);
+  await page.evaluate(() => {
+    window.originalParagraph = document.querySelector('.message-body p');
+    const range = document.createRange();
+    range.selectNodeContents(window.originalParagraph);
+    getSelection().addRange(range);
+  });
+  emit({ type: 'state', session: states.get(alpha) });
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
+  await page.evaluate(() => window.pollStatus());
+  assert.equal(await page.locator('.message').count(), 2);
+  assert.deepEqual(await page.evaluate(() => [window.originalParagraph.isConnected, getSelection().toString()]), [true, 'Message 0']);
+});
+
+test('stream bursts render once per frame and final state wins over pending deltas', async t => {
+  const { page, emit, states } = await panel(t, []);
+  await page.evaluate(() => {
+    window.pendingFrames = [];
+    window.requestAnimationFrame = callback => { window.pendingFrames.push(callback); return window.pendingFrames.length; };
+    window.cancelAnimationFrame = () => {};
+    window.mutationCount = 0;
+    new MutationObserver(records => { window.mutationCount += records.length; })
+      .observe(document.querySelector('#messages'), { childList: true, subtree: true, characterData: true });
+  });
+  for (let index = 0; index < 100; index++) emit({ type: 'delta', id: 'stream', delta: 'x' });
+  emit({ type: 'activity', message: 'All deltas delivered' });
+  await page.waitForFunction(() => document.querySelector('#activity-text').textContent === 'All deltas delivered');
+  assert.equal(await page.evaluate(() => window.pendingFrames.length), 1);
+  await page.evaluate(() => window.pendingFrames.splice(0).forEach(callback => callback()));
+  assert.equal(await page.locator('.message-body').textContent(), 'x'.repeat(100));
+  emit({ type: 'delta', id: 'stream', delta: 'stale' });
+  const state = { ...states.get(alpha), messages: [{ id: 'stream', role: 'assistant', text: 'Final answer' }] };
+  emit({ type: 'state', session: state });
+  await page.waitForFunction(() => document.querySelector('.message-body')?.textContent === 'Final answer');
+  await page.evaluate(() => window.pendingFrames.splice(0).forEach(callback => callback()));
+  assert.equal(await page.locator('.message-body').textContent(), 'Final answer');
+});
+
+test('draft text and actual File objects survive switching between notebooks', async t => {
+  const { page } = await panel(t);
+  await page.locator('#prompt').fill('Alpha draft');
+  await page.locator('#file-picker').setInputFiles({ name: 'data.csv', mimeType: 'text/csv', buffer: Buffer.from('x,y\n1,2') });
+  await page.evaluate(url => window.switchNotebook(url), bravo);
+  assert.equal(await page.locator('#prompt').inputValue(), '');
+  await page.locator('#prompt').fill('Bravo draft');
+  await page.evaluate(url => window.switchNotebook(url), alpha);
+  assert.equal(await page.locator('#prompt').inputValue(), 'Alpha draft');
+  assert.match(await page.locator('#attachments').textContent(), /data.csv/);
+  await page.evaluate(url => window.switchNotebook(url), bravo);
+  assert.equal(await page.locator('#prompt').inputValue(), 'Bravo draft');
+  assert.equal(await page.locator('#attachments').isVisible(), false);
+});
+
+test('older history loads in order without duplication and survives a new snapshot', async t => {
+  const history = messages(120);
+  const { page, emit, states } = await panel(t, history);
+  assert.equal(await page.locator('.message').count(), 50);
+  await page.locator('#load-history').click();
+  assert.equal(await page.locator('.message').count(), 100);
+  assert.equal(await page.locator('.message-body').first().textContent(), 'Message 20');
+  emit({ type: 'state', session: states.get(alpha) });
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
+  assert.equal(await page.locator('.message').count(), 100);
+  await page.locator('#load-history').click();
+  assert.equal(await page.locator('.message').count(), 120);
+  assert.equal(await page.locator('#load-history').isVisible(), false);
+  const ids = await page.locator('.message-body').allTextContents();
+  assert.equal(new Set(ids).size, 120);
+});
+
+test('reset clears loaded history and connect uses a timeout larger than the server budget', async t => {
+  const { page, emit, states } = await panel(t, messages(80));
+  emit({ type: 'state', session: { ...states.get(alpha), threadId: null, messages: [], hasMore: false } });
+  await page.waitForFunction(() => document.querySelectorAll('.message').length === 0);
+  assert.equal(await page.locator('#load-history').isVisible(), false);
+  await page.locator('#connect-notebook').click();
+  assert.ok((await page.evaluate(() => window.timeoutBudgets)).some(timeout => timeout >= 225000));
+});
+
+test('an old status response cannot overwrite a newer reset or a changed notebook', async t => {
+  const { page, handlers, emit, states } = await panel(t);
+  let respond;
+  let requested;
+  const received = new Promise(resolve => { requested = resolve; });
+  handlers.set('status', () => new Promise(resolve => { respond = resolve; requested(); }));
+  const polling = page.evaluate(() => window.pollStatus());
+  await received;
+  emit({ type: 'state', session: { ...states.get(alpha), threadId: null, messages: [], hasMore: false } });
+  await page.waitForFunction(() => document.querySelectorAll('.message').length === 0);
+  respond({ result: { ...states.get(alpha), allowExecution: true, messages: undefined } });
+  await polling;
+  assert.equal(await page.locator('.message').count(), 0);
+  assert.equal(await page.locator('#allow-execution').isChecked(), false);
+  // A subsequent full snapshot exposes whether the stale thread id was accepted.
+  emit({ type: 'state', session: { ...states.get(alpha), threadId: null, messages: [], hasMore: false } });
+  await page.evaluate(url => window.switchNotebook(url), bravo);
+  assert.match(await page.locator('#notebook-title').textContent(), /Bravo/);
+  assert.equal(await page.locator('.message').count(), 0);
+});
+
+test('a failed send restores its original text and file after the user switches notebooks', async t => {
+  const { page, handlers, requests } = await panel(t);
+  let rejectSend;
+  let receivedSend;
+  const received = new Promise(resolve => { receivedSend = resolve; });
+  handlers.set('send', () => new Promise(resolve => { rejectSend = resolve; receivedSend(); }));
+  await page.locator('#prompt').fill('Alpha message');
+  await page.locator('#file-picker').setInputFiles({ name: 'data.csv', mimeType: 'text/csv', buffer: Buffer.from('a,b\n1,2') });
+  await page.locator('#prompt').press('Enter');
+  await page.waitForFunction(() => document.querySelector('#prompt').value === '');
+  await page.locator('#prompt').press('Enter');
+  await received;
+  assert.equal(requests.filter(request => request.method === 'send').length, 1);
+  assert.equal(Buffer.from(requests.find(request => request.method === 'send').params.attachments[0].base64, 'base64').toString(), 'a,b\n1,2');
+  await page.evaluate(url => window.switchNotebook(url), bravo);
+  await page.locator('#prompt').fill('Bravo draft');
+  rejectSend({ error: { message: 'Upload failed' } });
+  await page.waitForFunction(() => !document.querySelector('#send').disabled);
+  assert.equal(await page.locator('#prompt').inputValue(), 'Bravo draft');
+  await page.evaluate(url => window.switchNotebook(url), alpha);
+  assert.equal(await page.locator('#prompt').inputValue(), 'Alpha message');
+  assert.match(await page.locator('#attachments').textContent(), /data.csv/);
+});
+
+test('late history responses cannot append messages to another notebook', async t => {
+  const { page, handlers } = await panel(t, messages(100));
+  let respond;
+  handlers.set('history', () => new Promise(resolve => { respond = resolve; }));
+  await page.locator('#load-history').click();
+  await page.evaluate(url => window.switchNotebook(url), bravo);
+  respond({ result: { key: alpha, threadId: alpha, messages: messages(50), hasMore: false } });
+  await page.waitForFunction(() => !document.querySelector('#load-history').disabled);
+  assert.equal(await page.locator('.message').count(), 0);
+  assert.match(await page.locator('#notebook-title').textContent(), /Bravo/);
+});
+
+test('highlighted code and its copy control remain intact after status updates', async t => {
+  const fence = String.fromCharCode(96).repeat(3);
+  const source = 'print("<hello>")\nvalue = 42';
+  const { page, emit, states } = await panel(t, [
+    { id: 'code', role: 'assistant', text: fence + 'python\n' + source + '\n' + fence },
+  ]);
+  await page.evaluate(() => {
+    window.originalCode = document.querySelector('.code-block');
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async text => { window.copiedText = text; } } });
+  });
+  assert.ok(await page.locator('code .hljs-string').count());
+  await page.locator('.code-header button').click();
+  assert.equal(await page.evaluate(() => window.copiedText), source);
+  emit({ type: 'state', session: states.get(alpha) });
+  emit({ type: 'activity', message: 'State delivered' });
+  await page.waitForFunction(() => document.querySelector('#activity-text').textContent === 'State delivered');
+  assert.equal(await page.evaluate(() => window.originalCode.isConnected), true);
+  assert.equal(await page.locator('.code-header button').textContent(), 'Đã chép');
+});
+
+test('leaving Colab hides history controls and returning restores the draft', async t => {
+  const { page } = await panel(t, messages(80));
+  await page.locator('#prompt').fill('Keep this draft');
+  await page.evaluate(() => window.switchNotebook('about:blank'));
+  assert.equal(await page.locator('#load-history').isVisible(), false);
+  assert.equal(await page.locator('#send').isDisabled(), true);
+  await page.evaluate(url => window.switchNotebook(url), alpha);
+  assert.equal(await page.locator('#prompt').inputValue(), 'Keep this draft');
+});
