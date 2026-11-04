@@ -26,7 +26,7 @@ export class BridgeClient extends EventTarget {
       socket.addEventListener('open', () => { clearTimeout(timer); resolve(); }, { once: true });
       socket.addEventListener('error', () => { clearTimeout(timer); reject(new Error('Mở Start Codex Sidebar.cmd trên máy bạn rồi thử lại.')); }, { once: true });
     });
-    const capabilities = await this.request('auth', { token: this.token }, 5000);
+    const capabilities = await this.request('auth', { token: this.token, capabilities: { workDelta: true } }, 5000);
     this.supportsAttachments = capabilities?.attachments === true;
     this.connected = true;
   }

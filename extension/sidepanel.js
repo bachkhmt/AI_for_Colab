@@ -3,6 +3,7 @@ import { renderMarkdown } from './render.js';
 import { acceptedExtensions, attachmentKind, MAX_FILES, MAX_FILE_BYTES } from './attachment-formats.js';
 import { CONNECTION_REQUEST_TIMEOUT_MS } from './connection-policy.js';
 import { renderWorkLog } from './work-log.js';
+import { applyWorkDelta } from './work-delta.js';
 
 const $ = id => document.getElementById(id);
 let client, session, notebook, bindSequence = 0, reconnectTimer, connecting = false;
@@ -16,6 +17,7 @@ const rendered = new Map();
 const renderedText = new WeakMap();
 const drafts = new Map();
 const pendingRenders = new Set();
+const workRefreshes = new Map();
 let renderFrame, polling = false, sessionVersion = 0;
 const config = window.COLAB_CODEX_CONFIG;
 
@@ -57,6 +59,57 @@ function scheduleMessageRender(id) {
     }
     if (nearBottom) conversation.scrollTop = conversation.scrollHeight;
   });
+}
+
+function updateWork(message) {
+  sessionVersion++;
+  const index = session.messages.findIndex(item => item.id === message.id);
+  if (index < 0) session.messages.push(message);
+  else if ((session.messages[index].revision ?? 0) <= (message.revision ?? 0)) session.messages[index] = message;
+  if (session.messages.length > 300) {
+    const removed = session.messages.splice(0, session.messages.length - 300);
+    for (const item of removed) { rendered.get(item.id)?.remove(); rendered.delete(item.id); }
+  }
+  scheduleMessageRender(message.id);
+  $('welcome').hidden = true;
+}
+
+async function receiveWorkDelta(event, connection) {
+  if (!session || (event.threadId && event.threadId !== session.threadId)) return;
+  const pending = workRefreshes.get(event.groupId);
+  if (pending?.valid()) {
+    if (pending.events.length === 100) { pending.events.shift(); pending.overflow = true; }
+    pending.events.push(event);
+    return;
+  }
+  if (pending) workRefreshes.delete(event.groupId);
+  const apply = delta => {
+    const result = applyWorkDelta(session.messages.find(item => item.id === delta.groupId), delta);
+    if (result.message) updateWork(result.message);
+    return result.needsSnapshot;
+  };
+  if (!apply(event)) return;
+  const key = session.key, threadId = session.threadId, sequence = bindSequence;
+  const valid = () => client === connection && session?.key === key && session.threadId === threadId && bindSequence === sequence;
+  const refresh = { events: [event], overflow: false, valid };
+  workRefreshes.set(event.groupId, refresh);
+  try {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const snapshot = await connection.request('work/snapshot', { groupId: event.groupId }, 12000);
+      if (!valid()) return;
+      updateWork(snapshot.message);
+      const events = refresh.events.splice(0);
+      let missing = refresh.overflow; refresh.overflow = false;
+      for (const delta of events) missing = apply(delta) || missing;
+      if (!missing) return;
+    }
+    // Recover the full bound state on a new connection; never replay a tool call.
+    if (valid()) connection.socket?.close(1013, 'Refresh activity state');
+  } catch {
+    if (valid()) connection.socket?.close(1013, 'Refresh activity state');
+  } finally {
+    if (workRefreshes.get(event.groupId) === refresh) workRefreshes.delete(event.groupId);
+  }
 }
 function renderEffort() {
   const slider = $('effort');
@@ -196,7 +249,7 @@ function renderMessage(message) {
     rendered.set(message.id, container);
     if (message.role === 'activity') {
       renderWorkLog(container, message);
-      renderedText.set(container, JSON.stringify(message));
+      renderedText.set(container, message.revision ?? message);
       return;
     }
     container.setAttribute('aria-label', message.role === 'user' ? 'Tin nhắn của bạn' : 'Phản hồi của trợ lý');
@@ -217,7 +270,7 @@ function renderMessage(message) {
     container.append(body);
   }
   if (message.role === 'activity') {
-    const signature = JSON.stringify(message);
+    const signature = message.revision ?? message;
     if (renderedText.get(container) !== signature) {
       renderWorkLog(container, message);
       renderedText.set(container, signature);
@@ -321,6 +374,7 @@ async function openColabConnection(event) {
 
 async function connectBridge() {
   clearTimeout(reconnectTimer);
+  workRefreshes.clear();
   client?.close();
   if (!config?.token) { error('Chưa thiết lập bridge. Chạy npm run setup trong thư mục dự án rồi tải lại extension.'); bridgeStatus(false); return; }
   const current = new BridgeClient(config); client = current;
@@ -334,17 +388,11 @@ async function connectBridge() {
     if (client !== current || event.key !== notebook?.key) return;
     if (event.type === 'state') renderSession(event.session);
     else if (event.type === 'work') {
-      if (!session || event.message?.role !== 'activity') return;
-      sessionVersion++;
-      const index = session.messages.findIndex(message => message.id === event.message.id);
-      if (index < 0) session.messages.push(event.message);
-      else session.messages[index] = event.message;
-      if (session.messages.length > 300) {
-        const removed = session.messages.splice(0, session.messages.length - 300);
-        for (const item of removed) { rendered.get(item.id)?.remove(); rendered.delete(item.id); }
-      }
-      scheduleMessageRender(event.message.id);
-      $('welcome').hidden = true;
+      if (!session || event.message?.role !== 'activity' || (event.threadId && event.threadId !== session.threadId)) return;
+      updateWork(event.message);
+    }
+    else if (event.type === 'workDelta') {
+      await receiveWorkDelta(event, current);
     }
     else if (event.type === 'delta') {
       if (!session) return;

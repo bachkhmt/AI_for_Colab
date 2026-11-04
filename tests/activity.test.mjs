@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { readStored } from './helpers/storage.mjs';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
@@ -157,12 +158,12 @@ test('activity history persists and interrupted recovery is honest after restart
     await notify('turn/started', { turn: { id: 'turn-a' } });
     await notify('item/started', { item: { type: 'webSearch', id: 'search', query: 'query' } });
     await service.close();
-    const stored = JSON.parse(await readFile(path.join(directory, 'sessions.json'), 'utf8'));
+    const stored = await readStored(directory);
     assert.equal(stored[0].messages[0].role, 'activity');
     const restored = fixture({ stateDir: directory }).service;
     try {
       await restored.load();
-      const group = restored.sessions.get(session.key).messages[0];
+      const group = (await restored.open({ url: session.key })).messages[0];
       assert.equal(group.status, 'interrupted');
       assert.equal(group.entries[0].status, 'interrupted');
     } finally { await restored.close(); }

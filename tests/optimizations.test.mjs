@@ -6,6 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { SidebarService } from '../bridge/runtime.mjs';
 import { attachmentInput } from '../bridge/attachments.mjs';
+import { readStored } from './helpers/storage.mjs';
 
 const url = 'https://colab.research.google.com/drive/optimizations';
 const messages = count => Array.from({ length: count }, (_, index) => ({
@@ -98,7 +99,7 @@ test('legacy history is bounded in memory and paginated without overlap', async 
   const { service } = fixture({ stateDir });
   t.after(() => service.close());
   await service.load();
-  const session = service.sessions.get(url);
+  const session = await service.open({ url });
   assert.equal(session.messages.length, 300);
   const first = service.snapshot(session);
   assert.equal(first.messages.length, 50);
@@ -129,7 +130,7 @@ test('incoming messages respect the existing 300-message retention and remain re
   await service.onCodex({ method: 'turn/completed', params: {
     threadId: session.threadId, turn: { status: 'completed' },
   } });
-  const stored = JSON.parse(await readFile(path.join(stateDir, 'sessions.json'), 'utf8'));
+  const stored = await readStored(stateDir);
   assert.equal(stored[0].messages.at(-1).text, 'Latest response');
   assert.equal(stored[0].messages.length, 300);
 });
@@ -147,7 +148,7 @@ test('overlapping saves coalesce and preserve the latest data from every noteboo
   const other = service.bind({ url: url + '-other' });
   other.messages = messages(2);
   await Promise.all([first, second, service.save()]);
-  const stored = JSON.parse(await readFile(path.join(stateDir, 'sessions.json'), 'utf8'));
+  const stored = await readStored(stateDir);
   assert.equal(stored.find(entry => entry.key === url).messages.at(-1).text, 'latest edit');
   assert.equal(stored.find(entry => entry.key === other.key).messages.length, 2);
 });
@@ -162,7 +163,7 @@ test('failed saves can be retried without leaving a permanently rejected queue',
   await assert.rejects(service.save());
   service.stateDir = stateDir;
   await service.save();
-  assert.equal(JSON.parse(await readFile(path.join(stateDir, 'sessions.json'), 'utf8'))[0].messages.length, 1);
+  assert.equal((await readStored(stateDir))[0].messages.length, 1);
 });
 
 test('a save requested during a disk write is included before its promise resolves', async t => {
@@ -176,7 +177,7 @@ test('a save requested during a disk write is included before its promise resolv
   session.messages.push({ id: 'during-write', role: 'user', text: 'durable' });
   await service.save();
   await pending;
-  const stored = JSON.parse(await readFile(path.join(stateDir, 'sessions.json'), 'utf8'));
+  const stored = await readStored(stateDir);
   assert.equal(stored[0].messages.at(-1).id, 'during-write');
 });
 
@@ -188,7 +189,7 @@ test('orderly shutdown flushes an unfinished streamed response', async t => {
     threadId: session.threadId, itemId: 'streamed', delta: 'Partial response',
   } });
   await service.close();
-  const stored = JSON.parse(await readFile(path.join(stateDir, 'sessions.json'), 'utf8'));
+  const stored = await readStored(stateDir);
   assert.equal(stored[0].messages.at(-1).text, 'Partial response');
 });
 

@@ -6,6 +6,7 @@ import { timingSafeEqual } from 'node:crypto';
 import { WebSocketServer, WebSocket } from 'ws';
 import { SidebarService } from './runtime.mjs';
 import { MAX_ATTACHMENT_PAYLOAD } from './attachments.mjs';
+import { encodeWork, sendBounded } from './work-stream.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const stateDir = process.env.COLAB_CODEX_STATE_DIR || path.join(root, '.state');
@@ -38,14 +39,23 @@ server.on('upgrade', (request, socket, head) => {
 });
 
 const clients = new Set();
-const send = (ws, value) => { if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(value)); };
-service.on('event', event => { for (const client of clients) if (client.session?.key === event.key) send(client.ws, { event }); });
+const send = (ws, value) => sendBounded(ws, JSON.stringify(value));
+service.on('event', event => {
+  const serialized = new Map();
+  for (const client of clients) {
+    if (client.session?.key !== event.key) continue;
+    const update = event.type === 'work' && client.workDelta ? encodeWork(event, client.workStreams) : event;
+    const variant = update.type + ':' + (update.baseRevision ?? 'full');
+    if (!serialized.has(variant)) serialized.set(variant, JSON.stringify({ event: update }));
+    sendBounded(client.ws, serialized.get(variant));
+  }
+});
 wss.on('connection', (ws, request) => {
-  const client = { ws, authenticated: false, session: null };
+  const client = { ws, authenticated: false, session: null, workStreams: new Map() };
   const timer = setTimeout(() => ws.close(1008, 'Authentication timeout'), 5000);
   clients.add(client);
   ws.on('error', () => {});
-  ws.on('close', () => { clearTimeout(timer); clients.delete(client); service.release(client.session, client); });
+  ws.on('close', () => { clearTimeout(timer); clients.delete(client); service.release(client.session, client); service.detach(client.session, client); });
   ws.on('message', async data => {
     let message;
     try {
@@ -53,16 +63,24 @@ wss.on('connection', (ws, request) => {
       const { id, method, params = {} } = message;
       if (!client.authenticated) {
         if (method !== 'auth' || !validToken(params.token)) { ws.close(1008, 'Invalid pairing key'); return; }
-        clearTimeout(timer); client.authenticated = true; send(ws, { id, result: { version: '0.1.0', attachments: true } }); return;
+        clearTimeout(timer); client.authenticated = true; client.workDelta = params.capabilities?.workDelta === true;
+        send(ws, { id, result: { version: '0.1.0', attachments: true, workDelta: true } }); return;
       }
       let result;
       if (method === 'shutdown' && !request.headers.origin) { send(ws, { id, result: {} }); setImmediate(shutdown); return; }
       if (method === 'bind') {
         const next = service.bind(params);
-        if (client.session !== next) service.release(client.session, client);
-        client.session = next; result = service.snapshot(next);
+        if (client.session !== next) { service.release(client.session, client); service.detach(client.session, client); }
+        client.session = next;
+        const generation = client.bindGeneration = (client.bindGeneration || 0) + 1;
+        await service.open(params, client);
+        if (generation !== client.bindGeneration || ws.readyState !== WebSocket.OPEN) throw new Error('Notebook đã thay đổi.');
+        result = service.snapshot(next);
       }
-      else if (method === 'unbind') { service.release(client.session, client); client.session = null; result = {}; }
+      else if (method === 'unbind') {
+        client.bindGeneration = (client.bindGeneration || 0) + 1;
+        service.release(client.session, client); service.detach(client.session, client); client.session = null; result = {};
+      }
       else if (method === 'models') {
         const response = await service.codex.request('model/list', {});
         result = response.data.map(({ id, model, displayName, isDefault, defaultReasoningEffort, supportedReasoningEfforts }) =>
@@ -73,6 +91,7 @@ wss.on('connection', (ws, request) => {
       } else {
         const session = client.session;
         if (!session) throw new Error('Chọn notebook trước.');
+        if (!session.messages || session.loading) throw new Error('Đang tải lịch sử notebook. Chờ một chút rồi thử lại.');
         if (method === 'connect') result = await service.connect(session, url => send(ws, { event: { key: session.key, type: 'colab/open', url } }), client);
         else if (method === 'send') {
           if (params.notebookKey && params.notebookKey !== session.key) throw new Error('Notebook đã thay đổi. Hãy gửi lại tin nhắn.');
@@ -83,6 +102,13 @@ wss.on('connection', (ws, request) => {
         else if (method === 'execution') { session.allowExecution = params.enabled === true; service.publish(session); result = { enabled: session.allowExecution }; }
         else if (method === 'status') result = await service.status(session);
         else if (method === 'history') result = service.history(session, params);
+        else if (method === 'work/snapshot') {
+          const message = session.messages.find(item => item.id === params.groupId && item.role === 'activity');
+          if (!message) throw new Error('Nhóm hoạt động đã hết hạn trong lịch sử.');
+          client.workStreams.delete(message.id);
+          if (client.workDelta) encodeWork({ key: session.key, type: 'work', message }, client.workStreams);
+          result = { key: session.key, threadId: session.threadId, message };
+        }
         else throw new Error(`Unknown method: ${method}`);
       }
       send(ws, { id, result });
@@ -93,11 +119,14 @@ wss.on('connection', (ws, request) => {
 server.on('error', error => { console.error(error.code === 'EADDRINUSE' ? 'Bridge is already running on port ' + config.port : error.message); service.close(); process.exit(1); });
 server.listen(config.port, '127.0.0.1', () => console.log(`Colab Codex Sidebar ready: http://127.0.0.1:${config.port}/health\nLoad the extension/ folder in Chrome. Press Ctrl+C to stop.`));
 let closing = false;
-function shutdown() {
+async function shutdown() {
   if (closing) return; closing = true;
   for (const client of clients) client.ws.close(1001, 'Bridge stopped');
-  service.close(); wss.close(); server.close();
-  setTimeout(() => process.exit(0), 2000).unref();
+  const deadline = setTimeout(() => process.exit(1), 10_000).unref();
+  await service.close();
+  await Promise.all([new Promise(resolve => wss.close(resolve)), new Promise(resolve => server.close(resolve))]);
+  if (process.connected) process.disconnect();
+  clearTimeout(deadline);
 }
 process.on('SIGINT', shutdown); process.on('SIGTERM', shutdown);
 if (process.connected) process.on('disconnect', shutdown);

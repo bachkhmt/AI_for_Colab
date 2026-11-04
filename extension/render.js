@@ -11,8 +11,17 @@ function inline(parent, text) {
   parent.append(document.createTextNode(text.slice(cursor)));
 }
 
+const renders = new WeakMap();
+
 export function renderMarkdown(target, text) {
-  target.replaceChildren();
+  const previous = renders.get(target);
+  if (previous?.text === text) return;
+  const blocks = [];
+  const addProse = value => {
+    for (const paragraph of value.split(/\n\s*\n/)) {
+      if (paragraph.trim()) blocks.push({ type: 'text', text: paragraph.trim().replace(/^#{1,6}\s+/gm, '') });
+    }
+  };
   const lines = text.split(/\r?\n/);
   let prose = [];
   for (let index = 0; index < lines.length; index++) {
@@ -21,7 +30,7 @@ export function renderMarkdown(target, text) {
       prose.push(lines[index]);
       continue;
     }
-    appendText(target, prose.join('\n'));
+    addProse(prose.join('\n'));
     prose = [];
     const [, fence, info] = opening;
     const codeLines = [];
@@ -30,9 +39,29 @@ export function renderMarkdown(target, text) {
       if (closing && closing[0] === fence[0] && closing.length >= fence.length) break;
       codeLines.push(lines[index]);
     }
-    appendCodeBlock(target, codeLines.join('\n'), info.trim().split(/\s+/, 1)[0]);
+    blocks.push({ type: 'code', text: codeLines.join('\n'), language: info.trim().split(/\s+/, 1)[0] });
   }
-  appendText(target, prose.join('\n'));
+  addProse(prose.join('\n'));
+  let preceding = null;
+  for (const [index, block] of blocks.entries()) {
+    const old = previous?.blocks[index];
+    if (old && old.type === block.type && old.text === block.text && old.language === block.language) {
+      block.node = old.node;
+    } else if (block.type === 'code') {
+      const fragment = document.createDocumentFragment();
+      appendCodeBlock(fragment, block.text, block.language);
+      block.node = fragment.firstChild;
+    } else {
+      block.node = document.createElement('p');
+      inline(block.node, block.text);
+    }
+    const expected = preceding ? preceding.nextSibling : target.firstChild;
+    if (block.node !== expected) target.insertBefore(block.node, expected);
+    preceding = block.node;
+  }
+  let excess = preceding ? preceding.nextSibling : target.firstChild;
+  while (excess) { const next = excess.nextSibling; excess.remove(); excess = next; }
+  renders.set(target, { text, blocks });
 }
 
 function appendCodeBlock(target, code, languageLabel) {
@@ -68,14 +97,5 @@ function appendCodeBlock(target, code, languageLabel) {
   if (code.length <= 20_000 && /^[a-z0-9_-]+$/.test(language) && highlighter?.getLanguage(language)) {
     content.classList.add('language-' + language);
     highlighter.highlightElement(content);
-  }
-}
-
-function appendText(target, text) {
-  for (const paragraph of text.split(/\n\s*\n/)) {
-    if (!paragraph.trim()) continue;
-    const element = document.createElement('p');
-    inline(element, paragraph.trim().replace(/^#{1,6}\s+/gm, ''));
-    target.append(element);
   }
 }

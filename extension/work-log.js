@@ -25,52 +25,79 @@ function icon(kind) {
   return svg;
 }
 
+const logs = new WeakMap();
+
+function renderRows(state) {
+  const { log, message, rows, list } = state;
+  if (!log.open) return;
+  const ids = new Set();
+  let previous = null;
+  for (const entry of message.entries) {
+    ids.add(entry.id);
+    let row = rows.get(entry.id);
+    if (!row) {
+      const element = document.createElement('li');
+      element.className = 'work-entry';
+      const body = document.createElement('div');
+      const title = document.createElement('div');
+      title.className = 'work-label';
+      const detail = document.createElement('div');
+      detail.className = 'work-detail';
+      const status = document.createElement('span');
+      status.className = 'work-status';
+      body.append(title, detail);
+      element.append(icon(entry.kind), body, status);
+      row = { element, title, detail, status };
+      rows.set(entry.id, row);
+    }
+    const signature = [entry.label, entry.detail, entry.error, entry.status, entry.durationMs, entry.kind];
+    if (!row.signature || signature.some((value, index) => value !== row.signature[index])) {
+      row.element.dataset.status = entry.status;
+      row.title.textContent = entry.label;
+      row.detail.textContent = entry.error || entry.detail || '';
+      row.detail.title = row.detail.textContent;
+      row.status.textContent = entry.status === 'completed' && entry.durationMs != null ? workDuration(entry.durationMs) : states[entry.status] || '';
+      row.status.setAttribute('aria-label', states[entry.status] || '');
+      if (row.signature && row.signature[5] !== entry.kind) row.element.firstChild.replaceWith(icon(entry.kind));
+      row.signature = signature;
+    }
+    const expected = previous ? previous.nextSibling : list.firstChild;
+    if (row.element !== expected) list.insertBefore(row.element, expected);
+    previous = row.element;
+  }
+  for (const [id, row] of rows) if (!ids.has(id)) { row.element.remove(); rows.delete(id); }
+  state.note.hidden = !message.omittedCount;
+  if (state.note.parentNode !== list) list.append(state.note);
+}
+
 export function renderWorkLog(container, message) {
-  let log = container.querySelector('.work-log');
-  if (!log) {
-    log = document.createElement('details');
+  let state = logs.get(container);
+  if (!state) {
+    const log = document.createElement('details');
     log.className = 'work-log';
     log.open = true;
     const summary = document.createElement('summary');
     summary.className = 'work-summary';
     const list = document.createElement('ol');
     list.className = 'work-entries';
+    const note = document.createElement('li');
+    note.className = 'work-detail';
+    note.textContent = 'Hiển thị 100 hoạt động gần nhất.';
+    note.hidden = true;
+    state = { log, summary, list, note, rows: new Map(), message };
+    logs.set(container, state);
+    log.addEventListener('toggle', () => renderRows(state));
     log.append(summary, list);
     container.append(log);
   }
+  const { log, summary } = state;
+  state.message = message;
   log.dataset.status = message.status;
   const duration = message.endedAt == null ? '' : workDuration(message.endedAt - message.startedAt);
   const label = message.status === 'running' ? 'Đang làm việc' :
     message.status === 'completed' ? 'Đã làm việc' : states[message.status] || 'Hoạt động';
   const count = message.entries.length + (message.omittedCount || 0);
-  log.querySelector('summary').textContent = label + (duration ? ' trong ' + duration : '') + ' · ' + count + ' hoạt động';
-  const rows = message.entries.map(entry => {
-    const row = document.createElement('li');
-    row.className = 'work-entry';
-    row.dataset.status = entry.status;
-    row.append(icon(entry.kind));
-    const body = document.createElement('div');
-    const title = document.createElement('div');
-    title.className = 'work-label';
-    title.textContent = entry.label;
-    const detail = document.createElement('div');
-    detail.className = 'work-detail';
-    detail.textContent = entry.error || entry.detail || '';
-    detail.title = detail.textContent;
-    body.append(title, detail);
-    const status = document.createElement('span');
-    status.className = 'work-status';
-    status.textContent = entry.status === 'completed' && entry.durationMs != null ? workDuration(entry.durationMs) :
-      states[entry.status] || '';
-    status.setAttribute('aria-label', states[entry.status] || '');
-    row.append(body, status);
-    return row;
-  });
-  if (message.omittedCount) {
-    const note = document.createElement('li');
-    note.className = 'work-detail';
-    note.textContent = 'Hiển thị 100 hoạt động gần nhất.';
-    rows.unshift(note);
-  }
-  log.querySelector('ol').replaceChildren(...rows);
+  const text = label + (duration ? ' trong ' + duration : '') + ' · ' + count + ' hoạt động';
+  if (summary.textContent !== text) summary.textContent = text;
+  renderRows(state);
 }

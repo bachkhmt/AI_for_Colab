@@ -62,6 +62,7 @@ test('two notebook sessions stay isolated and tool calls respect the execution s
     await service.onCodex({ method: 'item/agentMessage/delta', params: { threadId: 'thread-a', itemId: 'agent', delta: 'Cell 0' } });
     await service.onCodex({ method: 'turn/completed', params: { threadId: 'thread-a', turn: { status: 'completed' } } });
     const restored = new SidebarService(root, { codex }); await restored.load();
+    await restored.open({ url: a }); await restored.open({ url: b });
     assert.equal(restored.sessions.get(a).messages.find(message => message.role === 'assistant').text, 'Cell 0');
     assert.equal(restored.sessions.get(a).allowExecution, false);
     assert.equal(restored.sessions.get(b).messages.filter(message => message.role === 'assistant').length, 0);

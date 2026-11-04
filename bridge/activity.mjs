@@ -38,7 +38,7 @@ export function startWork(session, id, descriptor) {
   }
   if (group.entries.some(entry => entry.id === id)) return group;
   if (group.entries.length === MAX_ENTRIES) { group.entries.shift(); group.omittedCount++; }
-  group.entries.push({ id, ...descriptor, status: 'running', startedAt: Date.now() });
+  group.entries.push({ id, ...descriptor, status: 'running', startedAt: Date.now(), revision: 1 });
   group.revision++;
   return group;
 }
@@ -49,6 +49,7 @@ export function finishWork(session, id, status, error, durationMs) {
   const entry = group.entries.find(item => item.id === id);
   if (!entry || entry.status !== 'running') return null;
   entry.status = status;
+  entry.revision = (entry.revision || 0) + 1;
   entry.durationMs = Math.max(0, durationMs ?? Date.now() - entry.startedAt);
   if (error) entry.error = String(error).slice(0, 240);
   group.revision++;
@@ -63,6 +64,7 @@ export function finishTurnWork(session, status) {
   for (const entry of group.entries) {
     if (entry.status === 'running') {
       entry.status = status === 'completed' ? 'interrupted' : status;
+      entry.revision = (entry.revision || 0) + 1;
       entry.durationMs = Math.max(0, group.endedAt - entry.startedAt);
     }
   }

@@ -7,8 +7,8 @@ const root = fileURLToPath(new URL('../', import.meta.url));
 const extension = (await readdir(path.join(root, 'extension'), { withFileTypes: true }))
   .filter(entry => entry.isFile() && entry.name !== 'local-config.js').map(entry => `extension/${entry.name}`);
 const source = ['package.json', 'package-lock.json', 'README.md', 'Start Codex Sidebar.cmd', 'Stop Codex Sidebar.cmd',
-  'bridge/server.mjs', 'bridge/runtime.mjs', 'bridge/policy.mjs', 'bridge/protocol.mjs', 'bridge/colab_worker.py', 'bridge/attachments.mjs', 'bridge/activity.mjs',
-  'scripts', 'tests', 'extension/vendor/highlightjs', ...extension];
+  'bridge/server.mjs', 'bridge/runtime.mjs', 'bridge/session-store.mjs', 'bridge/policy.mjs', 'bridge/protocol.mjs', 'bridge/colab_worker.py', 'bridge/attachments.mjs', 'bridge/attachment-processor.mjs', 'bridge/attachment-worker.mjs', 'bridge/activity.mjs', 'bridge/work-stream.mjs',
+  'scripts', 'tests', 'docs', 'extension/vendor/highlightjs', ...extension];
 const target = path.join(root, 'dist/colab-codex-sidebar.zip');
 await mkdir(path.dirname(target), { recursive: true });
 const tool = process.platform === 'win32' ? 'tar.exe' : 'bsdtar';

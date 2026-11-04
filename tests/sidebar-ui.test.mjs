@@ -1,7 +1,9 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { readFile, mkdir } from 'node:fs/promises';
 import { chromium } from 'playwright';
+import { fileURLToPath } from 'node:url';
+import { encodeWork } from '../bridge/work-stream.mjs';
 
 let browser;
 before(async () => { browser = await chromium.launch({ channel: 'chromium' }); });
@@ -288,5 +290,116 @@ test('work labels are literal, failures remain visible, and user bubbles match t
       const style = getComputedStyle(element);
       return [style.color, style.borderRadius, style.fontWeight];
     }), ['rgb(0, 0, 0)', '20px', '400']);
+  }
+});
+
+test('work updates preserve unchanged rows and closed groups defer list updates', async t => {
+  const entries = Array.from({ length: 100 }, (_, index) => ({
+    id: String(index), label: 'Tool ' + index, detail: 'get_cells', status: 'running', kind: 'notebook',
+  }));
+  const group = { id: 'work', role: 'activity', text: '', status: 'running', revision: 1, entries };
+  const { page, emit } = await panel(t, [group]);
+  await page.evaluate(() => { window.rows = [...document.querySelectorAll('.work-entry')]; });
+  const next = { ...group, revision: 2, entries: entries.map((entry, index) => index === 99 ? { ...entry, status: 'completed', durationMs: 100 } : entry) };
+  emit({ type: 'work', message: next });
+  await page.waitForFunction(() => document.querySelectorAll('.work-entry')[99]?.dataset.status === 'completed');
+  assert.equal(await page.evaluate(() => window.rows.filter(row => row.isConnected).length), 100);
+  await page.locator('.work-summary').click();
+  emit({ type: 'work', message: { ...next, revision: 3, entries: next.entries.map((entry, index) => index === 0 ? { ...entry, status: 'failed', error: 'Failure' } : entry) } });
+  emit({ type: 'activity', message: 'Delivered' });
+  await page.waitForFunction(() => document.querySelector('#activity-text').textContent === 'Delivered');
+  assert.equal(await page.locator('.work-entry').first().getAttribute('data-status'), 'running');
+  await page.locator('.work-summary').click();
+  await page.waitForFunction(() => document.querySelector('.work-entry').dataset.status === 'failed');
+});
+
+test('prose streaming reuses completed code blocks and reconciles changed final code', async t => {
+  const { page } = await panel(t, []);
+  const result = await page.evaluate(async () => {
+    const { renderMarkdown } = await import('/render.js');
+    const target = document.createElement('div');
+    document.body.append(target);
+    const original = hljs.highlightElement;
+    let highlights = 0;
+    hljs.highlightElement = function (...args) { highlights++; return original.apply(this, args); };
+    const fence = String.fromCharCode(96).repeat(3);
+    const block = fence + 'python\nprint("hello")\n' + fence;
+    renderMarkdown(target, block);
+    const code = target.querySelector('.code-block');
+    for (let index = 1; index <= 100; index++) renderMarkdown(target, block + '\n\n' + 'Text '.repeat(index));
+    const stable = code.isConnected;
+    const passes = highlights;
+    renderMarkdown(target, fence + 'python\nprint("corrected")\n' + fence);
+    const final = target.querySelector('code').textContent;
+    return { stable, passes, final, colored: target.querySelectorAll('.hljs-string').length };
+  });
+  assert.equal(result.stable, true);
+  assert.equal(result.passes, 1);
+  assert.equal(result.final, 'print("corrected")');
+  assert.ok(result.colored > 0);
+});
+
+test('revision recovery replays terminal events arriving during the snapshot request', async t => {
+  const initial = { id: 'work', role: 'activity', text: '', status: 'running', revision: 1,
+    entries: [{ id: 'read', label: 'Read', status: 'running', revision: 1 }] };
+  const { page, emit, handlers, requests } = await panel(t, [initial]);
+  const streams = new Map();
+  const encode = message => encodeWork({ key: alpha, threadId: alpha, type: 'work', message }, streams);
+  encode(initial);
+  const skipped = { ...initial, revision: 2 }; encode(skipped);
+  const latest = { ...initial, revision: 3, entries: [{ ...initial.entries[0], status: 'completed', revision: 2 }] };
+  let respond;
+  handlers.set('work/snapshot', () => new Promise(resolve => { respond = resolve; }));
+  emit(encode(latest));
+  await page.waitForFunction(() => document.querySelector('.work-log')?.dataset.status === 'running');
+  while (!respond) await new Promise(resolve => setImmediate(resolve));
+  const terminal = { ...latest, revision: 4, status: 'completed', endedAt: Date.now() };
+  emit(encode(terminal));
+  emit({ type: 'activity', message: 'Terminal delivered' });
+  await page.waitForFunction(() => document.querySelector('#activity-text').textContent === 'Terminal delivered');
+  respond({ result: { key: alpha, threadId: alpha, message: latest } });
+  await page.waitForFunction(() => document.querySelector('.work-log')?.dataset.status === 'completed');
+  assert.equal(await page.locator('.work-entry').getAttribute('data-status'), 'completed');
+  assert.equal(requests.filter(item => item.method === 'work/snapshot').length, 1);
+  emit(encodeWork({ key: alpha, threadId: 'old-thread', type: 'work', message: { ...terminal, revision: 5, status: 'failed' } }, streams));
+  emit({ type: 'activity', message: 'Stale delivered' });
+  await page.waitForFunction(() => document.querySelector('#activity-text').textContent === 'Stale delivered');
+  assert.equal(await page.locator('.work-log').getAttribute('data-status'), 'completed');
+});
+
+test('late work snapshots cannot restore activity in a different notebook', async t => {
+  const { page, emit, handlers } = await panel(t, []);
+  let respond;
+  handlers.set('work/snapshot', () => new Promise(resolve => { respond = resolve; }));
+  emit({ type: 'workDelta', threadId: alpha, groupId: 'work', baseRevision: 1, revision: 2, upsert: [] });
+  while (!respond) await new Promise(resolve => setImmediate(resolve));
+  await page.evaluate(url => window.switchNotebook(url), bravo);
+  respond({ result: { key: alpha, threadId: alpha, message: {
+    id: 'work', role: 'activity', text: '', revision: 2, status: 'completed', entries: [],
+  } } });
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
+  assert.equal(await page.locator('.work-log').count(), 0);
+  assert.match(await page.locator('#notebook-title').textContent(), /Bravo/);
+});
+
+test('chat remains usable in light/dark narrow panels and native editor undo works', async t => {
+  const fence = String.fromCharCode(96).repeat(3);
+  const { page } = await panel(t, [
+    { id: 'user', role: 'user', text: 'Tóm tắt dữ liệu và tạo biểu đồ phân phối.' },
+    { id: 'work', role: 'activity', text: '', revision: 1, status: 'completed', startedAt: 1000, endedAt: 2200,
+      entries: [{ id: 'read', kind: 'notebook', label: 'Đọc notebook', detail: 'get_cells · cell 0–9', status: 'completed', durationMs: 1200 }] },
+    { id: 'assistant', role: 'assistant', text: 'Đã chuẩn bị code phân tích:\n\n' + fence + 'python\nimport pandas as pd\ndata = pd.read_csv("data.csv")\nprint(data.describe())\n' + fence },
+  ]);
+  const prompt = page.locator('#prompt');
+  await prompt.pressSequentially('native undo');
+  await prompt.press('Control+Z'); assert.equal(await prompt.inputValue(), '');
+  await prompt.press('Control+Y'); assert.equal(await prompt.inputValue(), 'native undo');
+  await mkdir(new URL('../test-results/', import.meta.url), { recursive: true });
+  for (const width of [320, 390, 600]) for (const colorScheme of ['light', 'dark']) {
+    await page.setViewportSize({ width, height: 860 }); await page.emulateMedia({ colorScheme });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    assert.ok(await page.locator('code .hljs-string').count());
+    assert.equal(await page.locator('#send').isEnabled(), true);
+    await page.screenshot({ path: fileURLToPath(new URL(`../test-results/sidebar-performance-${width}-${colorScheme}.png`, import.meta.url)) });
   }
 });

@@ -85,13 +85,19 @@ Sidebar mở 50 tin nhắn gần nhất. Cuộn lên và bấm **Xem tin nhắn 
 
 Lịch sử hoạt động được lưu cùng chat, mỗi nhóm giữ tối đa 100 hoạt động gần nhất. Lượt bị ngắt sẽ hiển thị **Đã dừng**, công cụ lỗi được đánh dấu riêng. Nhật ký chỉ ghi tên hoạt động và mô tả ngắn, công cụ notebook ghi tên và phạm vi cell khi có.
 
+Sidebar cập nhật từng dòng hoạt động thay đổi và giữ nguyên các khối code đã hoàn tất khi phần giải thích tiếp tục được viết. Nhóm đang thu gọn chỉ cập nhật phần tiêu đề; danh sách sẽ cập nhật khi mở lại. Bridge và tiện ích mới truyền phần thay đổi của nhật ký; nếu thiếu sự kiện, sidebar đọc lại trạng thái hiện tại. Tiện ích cũ vẫn nhận bản đầy đủ.
+
+Bridge nạp lịch sử khi bạn mở notebook và giữ tối đa 5 lịch sử không hoạt động trong RAM. Phiên đang mở, đang xử lý hoặc chưa lưu được giữ lại. PDF, DOCX, ZIP và file từ 256 KB được trích xuất trong worker riêng: một tác vụ chạy, tối đa 4 tác vụ chờ, timeout 30 giây. Khi hàng đợi đầy hoặc đọc lỗi, sidebar báo lỗi để bạn gửi lại; không tự chạy lại công cụ notebook.
+
 Khi đính kèm `.ipynb`, bản xem trước lấy nội dung cell code, Markdown và raw theo thứ tự, bỏ output và dữ liệu ảnh nhúng. Mỗi cell có giới hạn 2.000 ký tự, tổng phần xem trước tối đa 12.000 ký tự. Thông tin đi kèm cho biết bản xem trước có bị cắt hay không.
 
 ## Dùng chung notebook với teammate
 
 Mỗi người cài tiện ích, chạy bridge và đăng nhập Codex trên máy của mình. Tài khoản Google trên tab Colab quyết định quyền truy cập notebook. Tài khoản ChatGPT đăng nhập trong Codex CLI trên từng máy quyết định phiên Codex mà sidebar sử dụng.
 
-Nếu nhiều người mở cùng một notebook, các chỉnh sửa có thể xuất hiện trong notebook chung. Mỗi bridge lưu lịch sử chat cục bộ trong `.state/sessions.json`. Giữ riêng thư mục `.state/` và file `extension/local-config.js` vì chúng chứa dữ liệu phiên hoặc khóa kết nối cục bộ.
+Nếu nhiều người mở cùng một notebook, các chỉnh sửa có thể xuất hiện trong notebook chung. Mỗi bridge lưu lịch sử chat cục bộ trong `.state/sessions/`, mỗi notebook một file, với danh mục `.state/sessions-index.json`. Bản cũ `.state/sessions.json` tự được chuyển đổi khi bridge khởi động và được giữ nguyên làm bản phục hồi. Sau khi nâng cấp, hãy sao lưu cả thư mục `.state/`; file cũ không nhận các tin nhắn mới. Giữ riêng thư mục `.state/` và file `extension/local-config.js` vì chúng chứa dữ liệu phiên hoặc khóa kết nối cục bộ.
+
+Lưu lịch sử chat trên máy và lưu nội dung notebook lên Google Drive là hai việc riêng. Trước khi reload notebook sau khi tạo/sửa cell, kiểm tra Colab báo đã lưu; có thể bấm **Ctrl+S** trong vùng notebook. Các tối ưu này không bổ sung xác nhận lưu Drive.
 
 ## Cập nhật và xử lý lỗi
 
@@ -115,4 +121,9 @@ Chrome Side Panel → bridge WebSocket cục bộ tại `127.0.0.1:8766` → Cod
 - `node scripts/smoke-timeout.mjs` thử worker Python thật với một notebook giả không phản hồi và một notebook giả vẫn hoạt động; không dùng lượt Codex hay chạy cell.
 - `npm run test:ui` thử tiện ích trên Chromium. Thêm `-- --colab` để đọc notebook trống công khai trên Colab thật. Cài trình duyệt kiểm thử bằng `npx playwright install chromium`. Dừng bridge trước vì bài kiểm thử dùng cùng cổng.
 - `npm run test:colab` thử kết nối với notebook trống công khai trong hồ sơ Chromium sạch.
+- `npm run bench:sidebar -- optimized` đo dữ liệu nhật ký truyền qua bridge, tái sử dụng DOM và số lần tô màu code.
+- `npm run bench:storage` thử 20 notebook × 300 tin nhắn qua 2.020 lần mở; đo RAM, giới hạn cache và lượng ghi khi lưu một notebook.
+- `npm run bench:attachments -- baseline` đo trích xuất PDF trên luồng chính; thay `baseline` bằng `optimized` để đo worker. Không gọi model hoặc dùng file người dùng.
 - `npm run package` tạo bản ZIP tại `dist/colab-codex-sidebar.zip`.
+
+Xem [báo cáo hiệu năng](docs/performance.md) để biết bộ dữ liệu, kết quả và giới hạn phép đo.
