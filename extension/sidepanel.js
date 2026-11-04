@@ -2,6 +2,7 @@ import { BridgeClient } from './bridge-client.js';
 import { renderMarkdown } from './render.js';
 import { acceptedExtensions, attachmentKind, MAX_FILES, MAX_FILE_BYTES } from './attachment-formats.js';
 import { CONNECTION_REQUEST_TIMEOUT_MS } from './connection-policy.js';
+import { renderChatTabs } from './chat-tabs.js';
 import { renderWorkLog } from './work-log.js';
 import { applyWorkDelta } from './work-delta.js';
 import { BridgeLauncher } from './bridge-launcher.js';
@@ -18,6 +19,9 @@ let effortOptions = [];
 const rendered = new Map();
 const renderedText = new WeakMap();
 const drafts = new Map();
+const activeChats = new Map();
+let changingChat = false;
+let sessionConnection;
 const pendingRenders = new Set();
 const workRefreshes = new Map();
 let renderFrame, polling = false, sessionVersion = 0;
@@ -36,6 +40,9 @@ function identity(url) {
 }
 function error(message) { $('error-text').textContent = message; $('error').hidden = false; }
 function activity(message) { $('activity-text').textContent = message; }
+function draftKey(key = notebook?.key, chatId = session?.chatId || 'main') { return key + '\n' + chatId; }
+function chatScope() { return { chatId: session?.chatId, chatGeneration: session?.chatGeneration }; }
+function requestChat(method, params = {}, timeout) { return client.request(method, { ...params, ...chatScope() }, timeout); }
 
 function saveDraft(key) {
   drafts.set(key, { text: $('prompt').value, attachments, model: pendingModel, effort: pendingEffort,
@@ -56,11 +63,12 @@ function scheduleMessageRender(id) {
   pendingRenders.add(id);
   if (renderFrame !== undefined) return;
   const key = notebook?.key;
+  const chatId = session?.chatId;
   renderFrame = requestAnimationFrame(() => {
     renderFrame = undefined;
     const ids = [...pendingRenders];
     pendingRenders.clear();
-    if (session?.key !== key || notebook?.key !== key) return;
+    if (session?.key !== key || notebook?.key !== key || session?.chatId !== chatId) return;
     const conversation = $('conversation');
     const nearBottom = conversation.scrollHeight - conversation.scrollTop - conversation.clientHeight < 90;
     for (const messageId of ids) {
@@ -99,13 +107,14 @@ async function receiveWorkDelta(event, connection) {
     return result.needsSnapshot;
   };
   if (!apply(event)) return;
-  const key = session.key, threadId = session.threadId, sequence = bindSequence;
-  const valid = () => client === connection && session?.key === key && session.threadId === threadId && bindSequence === sequence;
+  const key = session.key, threadId = session.threadId, sequence = bindSequence, scope = chatScope();
+  const valid = () => client === connection && session?.key === key && session.threadId === threadId && bindSequence === sequence &&
+    session.chatId === scope.chatId && session.chatGeneration === scope.chatGeneration;
   const refresh = { events: [event], overflow: false, valid };
   workRefreshes.set(event.groupId, refresh);
   try {
     for (let attempt = 0; attempt < 3; attempt++) {
-      const snapshot = await connection.request('work/snapshot', { groupId: event.groupId }, 12000);
+      const snapshot = await connection.request('work/snapshot', { groupId: event.groupId, ...scope }, 12000);
       if (!valid()) return;
       updateWork(snapshot.message);
       const events = refresh.events.splice(0);
@@ -178,19 +187,24 @@ function bridgeStatus(online) {
   updateControls();
 }
 function updateControls() {
-  const ready = client?.connected && !launcher.paused && !bridgeOperation && notebook && session?.key === notebook.key;
-  $('send').disabled = !ready || sending || session?.busy || (!$('prompt').value.trim() && !attachments.length);
+  const ready = client?.connected && !launcher.paused && !bridgeOperation && !changingChat && notebook && session?.key === notebook.key;
+  $('send').disabled = !ready || sending || session?.busy || session?.pendingTools || (!$('prompt').value.trim() && !attachments.length);
   $('send').hidden = !!session?.busy;
   $('stop').hidden = !session?.busy;
-  $('connect-notebook').disabled = !ready || connecting || session?.busy;
-  $('new-chat').disabled = !ready || sending || session?.busy;
+  $('connect-notebook').disabled = !ready || connecting || session?.busy || session?.pendingTools;
+  $('new-chat').disabled = !ready || sending || connecting || session?.busy || session?.pendingTools || !client?.supportsChatTabs;
+  $('new-chat').title = client?.connected && !client.supportsChatTabs ? 'Khởi động lại bridge để dùng nhiều tab chat' : 'Mở tab chat mới';
+  renderChatTabs($('chat-tabs'), client?.supportsChatTabs ? session : null, {
+    disabled: !ready || sending || connecting || session?.busy || session?.pendingTools,
+    onSelect: id => { if (id !== session?.chatId) changeChat('chat/select', id); },
+  });
   $('attach').disabled = sending;
   $('allow-execution').disabled = !ready;
   $('activity').classList.toggle('busy', !!session?.busy || connecting);
   $('start-bridge').disabled = Boolean(client?.connected || bridgeOperation);
   $('start-bridge').hidden = Boolean(client?.connected);
   $('reconnect').hidden = !client?.connected;
-  $('stop-bridge').disabled = !client?.connected || !client.supportsControl || Boolean(bridgeOperation || session?.busy || connecting || sending);
+  $('stop-bridge').disabled = !client?.connected || !client.supportsControl || Boolean(bridgeOperation || changingChat || session?.busy || session?.pendingTools || connecting || sending);
   $('reconnect').disabled = Boolean(bridgeOperation);
   $('start-bridge').textContent = bridgeOperation === 'starting' ? 'Đang khởi động…' : 'Khởi động bridge';
   $('stop-bridge').textContent = bridgeOperation === 'stopping' ? 'Đang dừng…' : 'Dừng bridge';
@@ -305,8 +319,17 @@ function renderMessage(message) {
 }
 
 function renderSession(next, { prepend = false } = {}) {
+  const sameNotebook = session?.key === next.key;
+  if (sessionConnection === client && sameNotebook && next.chatGeneration !== undefined && next.chatGeneration < (session.chatGeneration || 0)) return;
+  sessionConnection = client;
   sessionVersion++;
-  const same = session?.key === next.key;
+  const same = sameNotebook && (session.chatId || 'main') === (next.chatId || 'main');
+  if (sameNotebook && !same) {
+    saveDraft(draftKey());
+    restoreDraft(draftKey(next.key, next.chatId));
+    workRefreshes.clear();
+  }
+  if (next.chatId) activeChats.set(next.key, next.chatId);
   const modelChanged = session?.model !== next.model || session?.effort !== next.effort;
   const reset = same && session.threadId && next.threadId === null;
   if (same && !next.messages) next = { ...session, ...next };
@@ -316,8 +339,14 @@ function renderSession(next, { prepend = false } = {}) {
   }
   const conversation = $('conversation');
   const nearBottom = conversation.scrollHeight - conversation.scrollTop - conversation.clientHeight < 90;
-  if (!same) { rendered.clear(); $('messages').replaceChildren(); }
+  if (!same) {
+    if (!sameNotebook && next.chatId) restoreDraft(draftKey(next.key, next.chatId));
+    if (renderFrame !== undefined) cancelAnimationFrame(renderFrame);
+    renderFrame = undefined; pendingRenders.clear();
+    rendered.clear(); $('messages').replaceChildren();
+  }
   session = next;
+  if (next.chatId) { $('conversation').setAttribute('role', 'tabpanel'); $('conversation').setAttribute('aria-labelledby', 'chat-tab-' + next.chatId); }
   if (pendingModel === next.model) pendingModel = undefined;
   if (pendingEffort?.model === next.model && pendingEffort?.value === next.effort) pendingEffort = undefined;
   const ids = new Set(next.messages.map(message => message.id));
@@ -350,18 +379,19 @@ async function bindActiveTab() {
   const key = identity(tab?.url);
   const previousKey = notebook?.key;
   if (previousKey && previousKey !== key) {
-    saveDraft(previousKey);
+    saveDraft(draftKey(previousKey));
   }
   if (previousKey !== key) {
     if (renderFrame !== undefined) cancelAnimationFrame(renderFrame);
     renderFrame = undefined;
     pendingRenders.clear();
-    restoreDraft(key);
+    restoreDraft(draftKey(key, activeChats.get(key) || 'main'));
   }
   if (!key) {
     if (client?.connected && notebook) client.request('unbind').catch(() => {});
     notebook = null; session = null; rendered.clear(); $('messages').replaceChildren(); $('welcome').hidden = false;
     $('load-history').hidden = true;
+    $('chat-tabs').hidden = true;
     updateModelPicker();
     $('notebook-title').textContent = 'Mở một notebook Colab'; $('notebook-state').textContent = 'Chọn notebook để bắt đầu'; $('notebook-dot').classList.remove('online'); updateControls(); return;
   }
@@ -417,6 +447,8 @@ async function connectBridge({ autoStart = false, manual = false } = {}) {
       return;
     }
     if (event.key !== notebook?.key) return;
+    if (event.type !== 'state' && event.chatId !== undefined &&
+        (event.chatId !== session?.chatId || event.chatGeneration !== session?.chatGeneration)) return;
     if (event.type === 'state') renderSession(event.session);
     else if (event.type === 'work') {
       if (!session || event.message?.role !== 'activity' || (event.threadId && event.threadId !== session.threadId)) return;
@@ -498,6 +530,8 @@ $('chat-form').addEventListener('submit', async event => {
   const connection = client;
   const files = attachments;
   const model = $('model').value;
+  const scope = chatScope();
+  const cacheKey = draftKey(key);
   const effort = effortOptions[Number($('effort').value)]?.reasoningEffort;
   if (files.length && !connection.supportsAttachments) {
     error('Khởi động lại bridge bằng Start Codex Sidebar.cmd để gửi file đính kèm.');
@@ -507,19 +541,19 @@ $('chat-form').addEventListener('submit', async event => {
   $('error').hidden = true;
   prompt.value = '';
   attachments = [];
-  drafts.delete(key);
+  drafts.delete(cacheKey);
   renderAttachments();
   updateControls();
   prompt.focus();
   activity(files.length ? 'Đang gửi file…' : 'Codex đang làm việc…');
   try {
     const encoded = files.length ? await Promise.all(files.map(encodeFile)) : [];
-    if (notebook?.key !== key || client !== connection) throw new Error('Kết nối đã thay đổi. Hãy gửi lại tin nhắn.');
-    await connection.request('send', { text: draft.trim(), model, effort, notebookKey: key, attachments: encoded });
+    if (notebook?.key !== key || client !== connection || session?.chatId !== scope.chatId || session?.chatGeneration !== scope.chatGeneration) throw new Error('Kết nối hoặc tab chat đã thay đổi. Hãy gửi lại tin nhắn.');
+    await connection.request('send', { text: draft.trim(), model, effort, notebookKey: key, attachments: encoded, ...scope });
   } catch (err) {
-    if (notebook?.key !== key) {
-      const saved = drafts.get(key);
-      if (!saved?.text && !saved?.attachments.length) drafts.set(key, { text: draft, attachments: files });
+    if (notebook?.key !== key || session?.chatId !== scope.chatId) {
+      const saved = drafts.get(cacheKey);
+      if (!saved?.text && !saved?.attachments.length) drafts.set(cacheKey, { text: draft, attachments: files });
       return;
     }
     error(err.message);
@@ -593,13 +627,14 @@ $('prompt').addEventListener('keydown', event => { if (event.key === 'Enter' && 
 $('load-history').addEventListener('click', async () => {
   const key = notebook?.key;
   const threadId = session?.threadId;
+  const version = sessionVersion;
   const connection = client;
   const button = $('load-history');
   button.disabled = true;
   try {
-    const result = await connection.request('history', { before: session.messages[0]?.id });
+    const result = await requestChat('history', { before: session.messages[0]?.id });
     if (notebook?.key !== key || client !== connection || session?.threadId !== threadId ||
-        result.key !== key || result.threadId !== threadId) return;
+        sessionVersion !== version || result.key !== key || result.threadId !== threadId) return;
     const conversation = $('conversation');
     const height = conversation.scrollHeight;
     const top = conversation.scrollTop;
@@ -613,12 +648,28 @@ $('load-history').addEventListener('click', async () => {
 $('connect-notebook').addEventListener('click', async () => {
   connecting = true; updateControls(); $('error').hidden = true;
   activity('Đang chuẩn bị kết nối notebook…');
-  try { await client.request('connect', {}, CONNECTION_REQUEST_TIMEOUT_MS); } catch (err) { error(err.message); }
+  try { await requestChat('connect', {}, CONNECTION_REQUEST_TIMEOUT_MS); } catch (err) { error(err.message); }
   finally { connecting = false; updateControls(); }
 });
-$('stop').addEventListener('click', async () => { try { await client.request('interrupt'); } catch (err) { error(err.message); } });
-$('new-chat').addEventListener('click', async () => { try { renderSession(await client.request('reset')); activity('Chat mới · Cùng notebook'); } catch (err) { error(err.message); } });
-$('allow-execution').addEventListener('change', async () => { try { await client.request('execution', { enabled: $('allow-execution').checked }); } catch (err) { $('allow-execution').checked = !!session?.allowExecution; error(err.message); } });
+$('stop').addEventListener('click', async () => { try { await requestChat('interrupt'); } catch (err) { error(err.message); } });
+async function changeChat(method, targetChatId) {
+  const connection = client, key = notebook?.key;
+  const restoreFocus = $('chat-tabs').contains(document.activeElement);
+  changingChat = true; updateControls();
+  try {
+    const next = await requestChat(method, { targetChatId });
+    if (client !== connection || notebook?.key !== key) return;
+    renderSession(next); activity('Sẵn sàng');
+  } catch (err) { if (client === connection && notebook?.key === key) error(err.message); }
+  finally {
+    changingChat = false; updateControls();
+    if (restoreFocus && client === connection && notebook?.key === key && document.activeElement === document.body) {
+      $('chat-tabs').querySelector('[aria-selected="true"]')?.focus();
+    }
+  }
+}
+$('new-chat').addEventListener('click', () => changeChat('chat/new'));
+$('allow-execution').addEventListener('change', async () => { try { await requestChat('execution', { enabled: $('allow-execution').checked }); } catch (err) { $('allow-execution').checked = !!session?.allowExecution; error(err.message); } });
 $('settings-toggle').addEventListener('click', () => {
   const settings = $('settings');
   settings.hidden = !settings.hidden;
@@ -669,13 +720,13 @@ chrome.tabs.onActivated.addListener(bindActiveTab);
 chrome.tabs.onUpdated.addListener((tabId, change) => { if (tabId === notebook?.tabId && (change.url || change.title || change.status === 'complete')) bindActiveTab(); });
 chrome.tabs.onRemoved.addListener(tabId => { if (tabId === notebook?.tabId) bindActiveTab(); });
 setInterval(async () => {
-  if (!client?.connected || !session || session.busy || connecting || polling || document.hidden) return;
+  if (!client?.connected || !session || session.busy || connecting || changingChat || polling || document.hidden) return;
   const connection = client;
   const version = sessionVersion;
   const sequence = bindSequence;
   polling = true;
   try {
-    const next = await connection.request('status', {}, 12_000);
+    const next = await requestChat('status', {}, 12_000);
     if (client === connection && next.key === notebook?.key && sessionVersion === version && bindSequence === sequence) renderSession(next);
   } catch { /* Next status or reconnect will recover. */ }
   finally { polling = false; }

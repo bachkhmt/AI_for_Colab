@@ -56,7 +56,7 @@ test('real bridge authenticates, pages history and returns compact status scoped
         socket.send(JSON.stringify({ id, method, params }));
       });
     }
-    await request('auth', { token: 'test-pairing-key' });
+    await request('auth', { token: 'test-pairing-key', capabilities: { chatTabs: true } });
     const initial = await request('bind', { url: alpha });
     assert.equal(initial.messages.length, 50);
     assert.equal(initial.messages[0].id, '70');
@@ -70,8 +70,20 @@ test('real bridge authenticates, pages history and returns compact status scoped
     assert.equal(previous.messages[0].id, '20');
     assert.equal(previous.messages.at(-1).id, '69');
     await assert.rejects(request('history', { before: 'nonexistent' }), /lịch sử/);
+    const fresh = await request('chat/new', { chatId: initial.chatId, chatGeneration: initial.chatGeneration });
+    assert.equal(fresh.chatTabs.length, 2);
+    assert.deepEqual(fresh.messages, []);
+    await assert.rejects(request('send', { text: 'Must not run', chatId: initial.chatId, chatGeneration: initial.chatGeneration }), /chat.*thay đổi/i);
+    await assert.rejects(request('history', { before: '70', chatId: initial.chatId, chatGeneration: initial.chatGeneration }), /chat.*thay đổi/i);
+    await assert.rejects(request('reset'), /Tải lại tiện ích/);
+    const oldChat = await request('chat/select', { chatId: fresh.chatId, chatGeneration: fresh.chatGeneration, targetChatId: initial.chatId });
+    assert.equal(oldChat.threadId, 'alpha');
+    assert.equal(oldChat.messages[0].id, '70');
+    assert.equal(oldChat.chatTabs.length, 2);
+    await assert.rejects(request('chat/select', { chatId: oldChat.chatId, chatGeneration: oldChat.chatGeneration, targetChatId: 'foreign-tab' }), /Tab chat/);
     const rebound = await request('bind', { url: bravo });
     assert.deepEqual(rebound.messages.map(message => message.id), ['private-bravo']);
+    assert.equal(rebound.chatTabs.length, 1);
     await request('shutdown');
     await once(child, 'exit');
   } finally {

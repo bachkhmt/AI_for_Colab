@@ -103,6 +103,34 @@ svg {
 }
 .top-actions { display: flex; gap: 4px; }
 
+.chat-tabs {
+  display: flex;
+  flex: none;
+  gap: 4px;
+  min-width: 0;
+  padding: 6px var(--gutter);
+  overflow-x: auto;
+  scrollbar-width: thin;
+  border-bottom: 1px solid var(--border);
+}
+.chat-tabs button {
+  flex: none;
+  max-width: 160px;
+  min-height: 30px;
+  padding: 4px 12px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+}
+.chat-tabs button:hover:not(:disabled) { background: var(--surface); color: var(--ink); }
+.chat-tabs button[aria-selected="true"] { border-color: var(--border); background: var(--surface); color: var(--ink); }
+.chat-tabs button:disabled { cursor: default; }
+
 .icon-button, .send-button {
   width: 32px;
   height: 32px;

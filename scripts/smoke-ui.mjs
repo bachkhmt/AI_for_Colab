@@ -111,6 +111,18 @@ try {
     assert.ok(!frontend.calls.some(call => call.name === 'execute_cell'));
   }
   assert.equal(await panel.locator('#error').isVisible(), false);
+  const activeChat = await panel.getByRole('tab', { selected: true }).getAttribute('data-chat-id');
+  const originalText = await panel.locator('#messages').textContent();
+  await panel.getByRole('button', { name: 'Tạo chat mới', exact: true }).click();
+  await panel.getByRole('tab', { name: 'Chat 2', exact: true }).waitFor();
+  assert.equal(await panel.locator('.message').count(), 0);
+  await panel.locator(`[data-chat-id="${activeChat}"]`).click();
+  await panel.waitForFunction(expected => document.querySelector('#messages').textContent === expected, originalText);
+  await panel.reload();
+  await panel.getByRole('tab', { name: 'Chat 2', exact: true }).waitFor();
+  await panel.waitForFunction(expected => document.querySelector('#messages').textContent === expected, originalText);
+  assert.equal(await panel.getByRole('tab', { selected: true }).getAttribute('data-chat-id'), activeChat);
+  console.log('PASS: Created a new chat tab, restored the original conversation, and kept both tabs after sidebar reload.');
   assert.ok(await panel.locator('.work-entry').count() > 0, 'Real notebook tool activity must appear in the chat');
   assert.equal(await panel.locator('.work-entry[data-status="running"]').count(), 0);
   await panel.screenshot({ path: path.join(root, realColab ? 'test-results/sidebar-colab.png' : 'test-results/sidebar-chat.png') });

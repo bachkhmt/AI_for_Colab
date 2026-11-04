@@ -98,11 +98,12 @@ Bộ cài dùng Native Messaging của Chrome, đăng ký trong tài khoản Win
 - Trong luồng chat, nhóm **Đang làm việc / Đã làm việc** hiển thị các công cụ đang chạy, kết quả hoàn tất hoặc lỗi và thời gian thực hiện. Bấm tiêu đề nhóm để mở hoặc thu gọn. Các sự kiện công cụ do app-server phát ra được hiển thị theo hoạt động thực tế. [Sự kiện app-server](https://learn.chatgpt.com/docs/app-server#events)
 - Dấu **+** trong ô chat dùng để đính kèm file. Bạn cũng có thể kéo thả file hoặc dán ảnh. Tối đa **5 file, tổng 10 MB**. Hỗ trợ ảnh, PDF, DOCX, CSV, JSON, notebook và các định dạng mã nguồn thông dụng. Với ZIP, Codex nhận danh sách và trích đoạn từ một số file văn bản bên trong. File đính kèm đi vào cuộc chat Codex.
 - **Cho phép chạy cell** mặc định tắt. Tùy chọn này kiểm soát việc chạy code. Nếu chỉ muốn đọc, hãy ghi rõ “đừng sửa hoặc chạy cell” trong yêu cầu. **Dừng** ngắt lượt Codex. Nếu cell đã bắt đầu chạy, dùng nút dừng của Colab để ngắt cell.
-- Dấu **+** ở đầu sidebar bắt đầu chat mới. Chat, model và lịch sử được lưu riêng theo URL notebook trên máy đang chạy bridge.
+- Dấu **+** ở đầu sidebar mở một **tab chat mới**, bắt đầu ngữ cảnh mới và giữ lại chat cũ. Bấm **Chat 1**, **Chat 2**… dưới phần kết nối để chuyển qua lại. Mỗi notebook có các tab riêng; lịch sử, model/effort và tab đang chọn được lưu trên máy đang chạy bridge. Chat đang có trước khi cập nhật trở thành **Chat 1**.
+- Các tab dùng chung notebook và kết nối MCP. Chờ lượt trả lời/kết nối hoàn tất hoặc bấm **Dừng** trước khi đổi tab. Mỗi lần đổi tab, **Cho phép chạy cell** tắt lại. Chưa có thao tác xóa tab; chat cũ tiếp tục được giữ.
 - Khi đọc tổng quan, Codex bắt đầu với tối đa 10 cell, chưa lấy output, rồi đọc tiếp khi cần. Output dài hoặc hình ảnh có thể làm phản hồi lớn, chỉ yêu cầu output của những cell cần xem.
 - Nếu đọc cell không phản hồi sau khoảng 20 giây, bridge ngắt worker bị treo để tránh các lượt chờ nối tiếp. Bấm **Kết nối notebook** rồi gửi lại yêu cầu. Thao tác sửa/chạy bị timeout có thể đã hoàn tất trên Colab, kiểm tra notebook trước khi lặp lại.
 
-Sidebar mở 50 tin nhắn gần nhất. Cuộn lên và bấm **Xem tin nhắn trước** để tải thêm, trong phạm vi 300 tin nhắn được giữ cho mỗi notebook. Bản nháp và file đang chọn được giữ riêng khi chuyển notebook trong cùng một phiên sidebar. Khi đóng hoặc tải lại sidebar, bản nháp trong RAM sẽ kết thúc.
+Sidebar mở 50 tin nhắn gần nhất. Cuộn lên và bấm **Xem tin nhắn trước** để tải thêm, trong phạm vi 300 tin nhắn được giữ cho mỗi chat. Bản nháp và file đang chọn được giữ riêng cho từng tab chat và notebook trong cùng một phiên sidebar. Khi đóng hoặc tải lại sidebar, bản nháp trong RAM sẽ kết thúc.
 
 Lịch sử hoạt động được lưu cùng chat, mỗi nhóm giữ tối đa 100 hoạt động gần nhất. Lượt bị ngắt sẽ hiển thị **Đã dừng**, công cụ lỗi được đánh dấu riêng. Nhật ký chỉ ghi tên hoạt động và mô tả ngắn, công cụ notebook ghi tên và phạm vi cell khi có.
 

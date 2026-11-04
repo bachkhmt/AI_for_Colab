@@ -2,14 +2,22 @@ import { createHash } from 'node:crypto';
 import { readFile, writeFile, mkdir, rename } from 'node:fs/promises';
 import path from 'node:path';
 
-const metadata = ({ key, title, threadId, model, effort }) => ({ key, title, threadId, model, effort });
+const metadata = ({ key, title, threadId, model, effort, chatId, chatTabs, nextChatNumber }) =>
+  ({ key, title, threadId, model, effort, ...(chatId ? { chatId, chatTabs, nextChatNumber } : {}) });
 const digest = text => createHash('sha256').update(text).digest('hex');
+const serialize = entry => JSON.stringify({ ...metadata(entry), messages: entry.messages.slice(-300) });
 
 // One atomic file per notebook. The small index is committed after history files;
 // histories are authoritative if a crash leaves the index metadata behind.
 export class SessionStore {
-  constructor(root) { this.root = root; this.index = new Map(); this.fingerprints = new Map(); }
+  constructor(root) { this.root = root; this.index = new Map(); this.fingerprints = new Map(); this.writeQueue = Promise.resolve(); }
   file(key) { return path.join(this.root, 'sessions', digest(key) + '.json'); }
+  chatFile(key, chatId) { return path.join(this.root, 'chats', digest(key), digest(chatId) + '.json'); }
+  enqueue(operation) {
+    const pending = this.writeQueue.then(operation);
+    this.writeQueue = pending.catch(() => {});
+    return pending;
+  }
   async atomicWrite(file, data) {
     await mkdir(path.dirname(file), { recursive: true });
     await writeFile(file + '.tmp', data, { mode: 0o600 });
@@ -39,11 +47,12 @@ export class SessionStore {
     this.fingerprints.set(key, digest(text));
     return entry;
   }
-  async write(entries, { forceIndex = false } = {}) {
+  write(entries, options) { return this.enqueue(() => this.writeEntries(entries, options)); }
+  async writeEntries(entries, { forceIndex = false } = {}) {
     const next = new Map(this.index);
     let indexChanged = forceIndex;
     for (const entry of entries) {
-      const text = JSON.stringify({ ...metadata(entry), messages: entry.messages.slice(-300) });
+      const text = serialize(entry);
       const fingerprint = digest(text);
       if (this.fingerprints.get(entry.key) !== fingerprint) {
         await this.atomicWrite(this.file(entry.key), text);
@@ -56,5 +65,27 @@ export class SessionStore {
     if (indexChanged) await this.atomicWrite(path.join(this.root, 'sessions-index.json'),
       JSON.stringify({ version: 2, sessions: [...next.values()] }));
     this.index = next;
+  }
+  async readChat(key, chatId) {
+    const entry = JSON.parse(await readFile(this.chatFile(key, chatId), 'utf8'));
+    if (entry.key !== key || entry.chatId !== chatId || !Array.isArray(entry.messages)) throw new Error('Lịch sử chat không hợp lệ.');
+    return entry;
+  }
+  commitChat(current, candidate) {
+    const previous = serialize(current), next = JSON.parse(serialize(candidate));
+    return this.enqueue(async () => {
+      // Never discard the outgoing conversation before the next active chat is durable.
+      await this.atomicWrite(this.chatFile(current.key, current.chatId), previous);
+      try { await this.writeEntries([next]); }
+      catch (error) {
+        try {
+          await this.atomicWrite(this.file(current.key), previous);
+          this.fingerprints.set(current.key, digest(previous));
+        } catch (rollbackError) {
+          throw new Error(`${error.message}. Không khôi phục được file chat hiện tại: ${rollbackError.message}. Lịch sử trước vẫn có trong bản lưu chat.`, { cause: error });
+        }
+        throw error;
+      }
+    });
   }
 }

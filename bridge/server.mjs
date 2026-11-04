@@ -48,7 +48,7 @@ server.on('upgrade', (request, socket, head) => {
 const clients = new Set();
 let closing = false, stopRequested = false;
 const send = (ws, value) => sendBounded(ws, JSON.stringify(value));
-const busy = () => [...service.sessions.values()].some(session => session.busy || session.pendingSend || session.connecting || session.loading);
+const busy = () => [...service.sessions.values()].some(session => session.busy || session.pendingTools || session.pendingSend || session.connecting || session.loading || session.switching);
 const sidebarCount = () => [...clients].filter(client => client.authenticated && client.origin && client.ws.readyState === WebSocket.OPEN).length;
 const idleMs = Number(process.env.COLAB_CODEX_IDLE_MS) || 120_000;
 const idle = managed ? new IdleShutdown({ idleMs, clients: sidebarCount,
@@ -77,7 +77,8 @@ wss.on('connection', (ws, request) => {
       if (!client.authenticated) {
         if (method !== 'auth' || !validToken(params.token)) { ws.close(1008, 'Invalid pairing key'); return; }
         clearTimeout(timer); client.authenticated = true; client.workDelta = params.capabilities?.workDelta === true;
-        send(ws, { id, result: { version: '0.1.0', attachments: true, workDelta: true, bridgeControl: true, managed } }); return;
+        client.chatTabs = params.capabilities?.chatTabs === true;
+        send(ws, { id, result: { version: '0.1.0', attachments: true, workDelta: true, chatTabs: true, bridgeControl: true, managed } }); return;
       }
       let result;
       if (method === 'bridge/status') {
@@ -114,6 +115,12 @@ wss.on('connection', (ws, request) => {
         const session = client.session;
         if (!session) throw new Error('Chọn notebook trước.');
         if (!session.messages || session.loading) throw new Error('Đang tải lịch sử notebook. Chờ một chút rồi thử lại.');
+        service.checkChat(session, params);
+        if (session.chatTabs.length > 1 && ['send', 'connect', 'interrupt', 'execution', 'reset', 'chat/new', 'chat/select'].includes(method) &&
+            (!client.chatTabs || params.chatId === undefined || params.chatGeneration === undefined)) {
+          throw new Error('Tải lại tiện ích để thao tác đúng tab chat hiện tại.');
+        }
+        if (method.startsWith('chat/') && !client.chatTabs) throw new Error('Tải lại tiện ích để dùng nhiều tab chat.');
         if (method === 'connect') result = await service.connect(session, url => send(ws, { event: { key: session.key, type: 'colab/open', url } }), client);
         else if (method === 'send') {
           if (params.notebookKey && params.notebookKey !== session.key) throw new Error('Notebook đã thay đổi. Hãy gửi lại tin nhắn.');
@@ -121,6 +128,8 @@ wss.on('connection', (ws, request) => {
         }
         else if (method === 'interrupt') result = await service.interrupt(session);
         else if (method === 'reset') result = await service.reset(session);
+        else if (method === 'chat/new') result = await service.createChat(session);
+        else if (method === 'chat/select') result = await service.selectChat(session, params.targetChatId);
         else if (method === 'execution') { session.allowExecution = params.enabled === true; service.publish(session); result = { enabled: session.allowExecution }; }
         else if (method === 'status') result = await service.status(session);
         else if (method === 'history') result = service.history(session, params);
@@ -129,7 +138,7 @@ wss.on('connection', (ws, request) => {
           if (!message) throw new Error('Nhóm hoạt động đã hết hạn trong lịch sử.');
           client.workStreams.delete(message.id);
           if (client.workDelta) encodeWork({ key: session.key, type: 'work', message }, client.workStreams);
-          result = { key: session.key, threadId: session.threadId, message };
+          result = { key: session.key, chatId: session.chatId, chatGeneration: session.chatGeneration, threadId: session.threadId, message };
         }
         else throw new Error(`Unknown method: ${method}`);
       }

@@ -138,6 +138,7 @@ export class SidebarService extends EventEmitter {
     this.saveChain = Promise.resolve();
     this.store = new SessionStore(stateDir);
     this.dirtySessions = new Set(); this.threadSessions = new Map(); this.accessClock = 0;
+    this.toolRequests = new Set();
     this.idleHistoryLimit = idleHistoryLimit;
     this.attachments = new AttachmentProcessor();
     this.connectionTimeoutMs = connectionTimeoutMs;
@@ -168,6 +169,7 @@ export class SidebarService extends EventEmitter {
   markDirty(session) { this.dirty = true; this.dirtySessions.add(session.key); }
 
   save(session, { dirtyOnly = false } = {}) {
+    if (session?.chatChange) return session.chatChange.then(() => this.save(session));
     if (session) this.markDirty(session);
     else if (!dirtyOnly) for (const item of this.sessions.values()) if (item.messages) this.markDirty(item);
     this.saveRequested = true;
@@ -176,7 +178,7 @@ export class SidebarService extends EventEmitter {
     this.saving = new Promise(resolve => setImmediate(resolve)).then(async () => {
       while (this.saveRequested) {
         this.saveRequested = false;
-        const keys = [...this.dirtySessions].filter(key => this.sessions.get(key)?.messages);
+        const keys = [...this.dirtySessions].filter(key => this.sessions.get(key)?.messages && !this.sessions.get(key).switching);
         for (const key of keys) this.dirtySessions.delete(key);
         this.dirty = this.dirtySessions.size > 0;
         this.writingKeys = new Set(keys);
@@ -205,13 +207,72 @@ export class SidebarService extends EventEmitter {
     session.url = url;
     if (title && session.title !== title) { session.title = title; this.markDirty(session); }
     session.lastAccess = ++this.accessClock;
+    this.ensureChats(session);
     return session;
+  }
+
+  ensureChats(session) {
+    session.chatId ||= 'main';
+    session.chatTabs ||= [{ id: session.chatId, title: 'Chat 1' }];
+    session.nextChatNumber ||= 2;
+    session.chatGeneration ||= 0;
+  }
+
+  checkChat(session, { chatId, chatGeneration } = {}) {
+    if (session.switching || (chatId !== undefined && chatId !== session.chatId) ||
+        (chatGeneration !== undefined && chatGeneration !== session.chatGeneration)) {
+      throw new Error('Tab chat đã thay đổi hoặc đang chuyển. Chờ một chút rồi thử lại.');
+    }
+  }
+
+  createChat(session) { return this.changeChat(session); }
+  async selectChat(session, chatId) {
+    if (typeof chatId !== 'string' || !chatId) throw new Error('Chọn một tab chat hợp lệ.');
+    return this.changeChat(session, chatId);
+  }
+  async changeChat(session, targetId) {
+    this.ensureChats(session);
+    if (session.busy || session.pendingTools || session.pendingSend || session.connecting || session.loading || session.switching || !session.messages) {
+      throw new Error('Chờ tác vụ hoàn tất hoặc bấm Dừng trước khi tạo hay đổi tab chat.');
+    }
+    if (targetId !== undefined && !session.chatTabs.some(tab => tab.id === targetId)) throw new Error('Tab chat không thuộc notebook này.');
+    if (targetId === session.chatId) return this.snapshot(session);
+    session.switching = true;
+    const operation = (async () => {
+      await this.saving;
+      const creating = targetId === undefined;
+      const id = targetId ?? crypto.randomUUID();
+      const chat = creating ? { threadId: null, model: session.model, effort: session.effort, messages: [] }
+        : await this.store.readChat(session.key, id);
+      const candidate = { ...session, chatId: id, threadId: chat.threadId, model: chat.model, effort: chat.effort,
+        messages: chat.messages.slice(-HISTORY_LIMIT),
+        chatTabs: creating ? [...session.chatTabs, { id, title: 'Chat ' + session.nextChatNumber }] : session.chatTabs,
+        nextChatNumber: session.nextChatNumber + (creating ? 1 : 0) };
+      await this.store.commitChat(session, candidate);
+      this.threadSessions.delete(session.threadId);
+      Object.assign(session, { chatId: id, chatTabs: candidate.chatTabs, nextChatNumber: candidate.nextChatNumber,
+        threadId: candidate.threadId, model: candidate.model, effort: candidate.effort, messages: candidate.messages,
+        resumed: false, turnId: null, allowExecution: false, workGroupId: null, turnStartedAt: null,
+        chatGeneration: session.chatGeneration + 1 });
+      if (session.threadId) this.threadSessions.set(session.threadId, session);
+      this.dirtySessions.delete(session.key); this.dirty = this.dirtySessions.size > 0;
+      return this.snapshot(session);
+    })();
+    session.chatChange = operation;
+    try { return await operation; }
+    catch (error) { this.markDirty(session); throw error; }
+    finally {
+      session.chatChange = null; session.switching = false;
+      this.publish(session, { includeMessages: true });
+      this.evictIdle();
+    }
   }
 
   async open(params, owner) {
     const session = this.bind(params);
     if (owner) { session.viewers ??= new Set(); session.viewers.add(owner); }
     try {
+      if (session.chatChange) await session.chatChange;
       if (!session.messages) {
         session.loading ??= this.store.read(session.key).then(entry => {
           // The file contains the authoritative thread/model metadata after a crash.
@@ -230,6 +291,7 @@ export class SidebarService extends EventEmitter {
         }).finally(() => { session.loading = null; });
         await session.loading;
       }
+      this.ensureChats(session);
       if (this.dirtySessions.has(session.key)) await this.save(session);
       session.lastAccess = ++this.accessClock;
       this.evictIdle();
@@ -238,7 +300,7 @@ export class SidebarService extends EventEmitter {
   }
 
   pinned(session) {
-    return Boolean(session.busy || session.pendingSend || session.connecting || session.connectionOwner || session.worker || session.loading ||
+    return Boolean(session.busy || session.pendingTools || session.pendingSend || session.connecting || session.switching || session.connectionOwner || session.worker || session.loading ||
       session.viewers?.size || this.dirtySessions.has(session.key) || this.writingKeys?.has(session.key));
   }
   evictIdle() {
@@ -255,17 +317,19 @@ export class SidebarService extends EventEmitter {
     const end = before === undefined ? session.messages.length : session.messages.findIndex(message => message.id === before);
     if (end < 0) throw new Error('Phần lịch sử này đã hết hạn. Mở lại sidebar để tải lịch sử mới nhất.');
     const start = Math.max(0, end - limit);
-    return { key: session.key, threadId: session.threadId, messages: session.messages.slice(start, end), hasMore: start > 0 };
+    return { key: session.key, chatId: session.chatId, chatGeneration: session.chatGeneration, threadId: session.threadId, messages: session.messages.slice(start, end), hasMore: start > 0 };
   }
 
   snapshot(session, { includeMessages = true } = {}) {
     const { key, title, threadId, model, effort, allowExecution, connected, busy } = session;
     return { key, title, threadId, model, effort, allowExecution, connected, busy,
+      chatId: session.chatId, chatTabs: session.chatTabs, chatGeneration: session.chatGeneration,
+      pendingTools: session.pendingTools || 0,
       ...(includeMessages ? this.history(session) : {}) };
   }
   push(session, type, data = {}) {
     if (type === 'delta' || type === 'work' || (type === 'state' && data.session.messages)) this.markDirty(session);
-    this.emit('event', { key: session.key, threadId: session.threadId, type, ...data });
+    this.emit('event', { key: session.key, chatId: session.chatId, chatGeneration: session.chatGeneration, threadId: session.threadId, type, ...data });
   }
   publish(session, { includeMessages = false } = {}) {
     session.messages = session.messages.slice(-HISTORY_LIMIT);
@@ -343,6 +407,8 @@ export class SidebarService extends EventEmitter {
   }
 
   async connect(session, openColab, owner) {
+    this.checkChat(session);
+    if (session.pendingTools) throw new Error('Chờ công cụ notebook hoàn tất trước khi kết nối lại.');
     if (session.connecting) throw new Error('Đang chờ Colab kết nối.');
     if (session.connectionOwner && session.connectionOwner !== owner) this.release(session, session.connectionOwner);
     session.connectionOwner = owner;
@@ -444,6 +510,8 @@ export class SidebarService extends EventEmitter {
   }
 
   async send(session, text, model, attachments = [], effort) {
+    this.checkChat(session);
+    if (session.pendingTools) throw new Error('Chờ công cụ notebook của lượt trước hoàn tất rồi gửi tiếp.');
     if (session.busy) throw new Error('Codex đang trả lời. Bấm Dừng trước khi gửi tin nhắn khác.');
     if (typeof text !== 'string' || text.length > 60_000) throw new Error('Tin nhắn được chứa tối đa 60.000 ký tự.');
     if (effort !== undefined && (typeof effort !== 'string' || !/^[a-z][a-z0-9_-]{0,63}$/.test(effort))) {
@@ -502,7 +570,8 @@ export class SidebarService extends EventEmitter {
   }
 
   async reset(session) {
-    if (session.busy) throw new Error('Dừng lượt trả lời trước khi tạo chat mới.');
+    this.checkChat(session);
+    if (session.busy || session.pendingTools || session.pendingSend || session.connecting) throw new Error('Chờ tác vụ hoàn tất hoặc Dừng lượt trả lời trước khi tạo chat mới.');
     this.threadSessions.delete(session.threadId);
     session.threadId = null; session.resumed = false; session.messages = []; session.allowExecution = false;
     session.workGroupId = null; session.turnStartedAt = null;
@@ -521,6 +590,12 @@ export class SidebarService extends EventEmitter {
       if (session) this.threadSessions.set(params.threadId, session);
     }
     if (session && !session.messages) return;
+    // A selected archived thread is dormant until the user actually sends again.
+    // Ignore late notifications from its previous activation, including A→B→A.
+    if (session?.chatGeneration > 0 && !session.resumed) {
+      if (id !== undefined && method) this.codex.rpc.reply(id, { success: false, contentItems: [{ type: 'inputText', text: 'Tab chat này chưa bắt đầu lượt mới.' }] });
+      return;
+    }
     if (id !== undefined && method) {
       if (method === 'item/tool/call' && session) {
         if (params.turnId && session.turnId && params.turnId !== session.turnId) {
@@ -529,6 +604,17 @@ export class SidebarService extends EventEmitter {
         }
         const started = performance.now();
         const activityId = 'request:' + id;
+        const scope = { chatId: session.chatId, chatGeneration: session.chatGeneration };
+        const toolThread = session.threadId;
+        const toolTurn = session.turnId;
+        const checkToolChat = () => {
+          this.checkChat(session, scope);
+          if (session.threadId !== toolThread) throw new Error('Tab chat đã thay đổi.');
+        };
+        session.pendingTools = (session.pendingTools || 0) + 1;
+        let finishTool;
+        const settled = new Promise(resolve => { finishTool = resolve; });
+        this.toolRequests.add(settled);
         this.push(session, 'work', { message: startWork(session, activityId, describeTool(params.tool, params.arguments)) });
         let activeWorker;
         const toolName = params.tool === 'colab_list_tools' ? 'Danh sách công cụ' : 'Công cụ notebook';
@@ -537,6 +623,7 @@ export class SidebarService extends EventEmitter {
           let result;
           if (params.tool === 'colab_list_tools') {
             const tools = await this.listTools(session);
+            checkToolChat();
             result = { connected: session.connected, tools };
           }
           else if (params.tool === 'colab_call_tool') {
@@ -546,11 +633,14 @@ export class SidebarService extends EventEmitter {
             const tool = tools.find(item => item.name === args.name);
             if (!tool) throw new Error('Tool unavailable. Discover live tools with colab_list_tools.');
             const beforeDispatch = () => {
+              checkToolChat();
+              if (toolTurn && session.turnId !== toolTurn) throw new Error('Lượt làm việc này đã kết thúc.');
               this.checkWorker(session, activeWorker);
               if (!session.allowExecution && requiresExecution(tool)) throw new Error('Execution is disabled. Ask the user to enable "Cho phép chạy cell" in the sidebar. Do not bypass this denial.');
             };
             beforeDispatch();
             result = await activeWorker.request('tools/call', { name: tool.name, arguments: args.arguments || {} }, { beforeDispatch });
+            checkToolChat();
             this.checkWorker(session, activeWorker);
             if (result.isError) {
               session.toolCache = null;
@@ -578,6 +668,12 @@ export class SidebarService extends EventEmitter {
           const work = finishWork(session, activityId, 'failed', error.message, performance.now() - started);
           if (work) this.push(session, 'work', { message: work });
           this.push(session, 'activity', { message: `${toolName} · ${((performance.now() - started) / 1000).toFixed(1)} giây · có lỗi` });
+        } finally {
+          try {
+            if (this.loaded && !session.busy) await this.save(session).catch(error => this.emit('serviceError', error));
+            session.pendingTools--;
+            this.publish(session);
+          } finally { this.toolRequests.delete(settled); finishTool(); }
         }
       } else if (method === 'item/commandExecution/requestApproval' || method === 'item/fileChange/requestApproval') {
         this.codex.rpc.reply(id, { decision: 'decline' });
@@ -639,6 +735,8 @@ export class SidebarService extends EventEmitter {
     for (const session of this.sessions.values()) session.worker?.close();
     this.codex.close();
     this.closePromise = Promise.allSettled([...this.sessions.values()].map(session => session.loading).filter(Boolean))
+      .then(() => Promise.allSettled([...this.sessions.values()].map(session => session.chatChange).filter(Boolean)))
+      .then(() => Promise.allSettled([...this.toolRequests]))
       .then(() => this.loaded && this.dirty ? this.save(undefined, { dirtyOnly: true }) : this.saveChain)
       .catch(error => this.emit('serviceError', error));
     return this.closePromise;

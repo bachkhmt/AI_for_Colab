@@ -74,6 +74,7 @@ async function panel(t, history = messages(2), { offline = false, autoStart = tr
   const states = new Map([alpha, bravo].map((key, index) => [key, {
     key, title: index ? 'Bravo' : 'Alpha', threadId: key, messages: index ? [] : history.slice(-50),
     hasMore: !index && history.length > 50, connected: true, allowExecution: false, busy: false, model: 'model',
+    chatId: 'main', chatTabs: [{ id: 'main', title: 'Chat 1' }], chatGeneration: 0,
   }]));
   await page.routeWebSocket('ws://127.0.0.1:8766/bridge', ws => {
     socket = ws;
@@ -89,7 +90,7 @@ async function panel(t, history = messages(2), { offline = false, autoStart = tr
         return;
       }
       let result = {
-        auth: { attachments: true, bridgeControl: true, managed: true }, account: { loggedIn: true },
+        auth: { attachments: true, bridgeControl: true, chatTabs: true, managed: true }, account: { loggedIn: true },
         bind: state, models: [{ model: 'model', displayName: 'Test model' }], connect: {}, send: {},
       }[method];
       if (method === 'status') { const { messages, hasMore, ...status } = state; result = status; }
@@ -125,6 +126,94 @@ test('unchanged state and compact status preserve message DOM and text selection
   await page.evaluate(() => window.pollStatus());
   assert.equal(await page.locator('.message').count(), 2);
   assert.deepEqual(await page.evaluate(() => [window.originalParagraph.isConnected, getSelection().toString()]), [true, 'Message 0']);
+});
+
+function chatHandlers({ handlers, states }) {
+  const initial = structuredClone(states.get(alpha));
+  const tabs = [{ id: 'main', title: 'Chat 1' }, { id: 'second', title: 'Chat 2' }];
+  let generation = 0;
+  const histories = new Map([
+    ['main', initial], ['second', { ...initial, chatId: 'second', threadId: null, messages: [], hasMore: false }],
+  ]);
+  const select = id => {
+    const next = { ...histories.get(id), chatTabs: tabs, chatGeneration: ++generation, allowExecution: false };
+    states.set(alpha, next); return { result: next };
+  };
+  handlers.set('chat/new', () => select('second'));
+  handlers.set('chat/select', params => select(params.targetChatId));
+}
+
+test('chat tabs preserve messages and independent text/files while opening a fresh chat', async t => {
+  const app = await panel(t); const { page, requests } = app;
+  chatHandlers(app);
+  await page.locator('#prompt').fill('First chat draft');
+  await page.locator('#file-picker').setInputFiles({ name: 'first.csv', mimeType: 'text/csv', buffer: Buffer.from('x\n1') });
+  await page.getByRole('button', { name: 'Tạo chat mới', exact: true }).click();
+  await page.getByRole('tab', { name: 'Chat 2', exact: true }).waitFor();
+  assert.equal(await page.locator('.message').count(), 0);
+  assert.equal(await page.locator('#prompt').inputValue(), '');
+  assert.equal(await page.locator('#attachments').isVisible(), false);
+  await page.locator('#prompt').fill('Second chat draft');
+  await page.getByRole('tab', { name: 'Chat 1', exact: true }).click();
+  await page.waitForFunction(() => document.querySelector('#prompt').value === 'First chat draft');
+  assert.equal(await page.locator('.message').count(), 2);
+  assert.match(await page.locator('#attachments').textContent(), /first.csv/);
+  await page.getByRole('tab', { name: 'Chat 2', exact: true }).click();
+  await page.waitForFunction(() => document.querySelector('#prompt').value === 'Second chat draft');
+  await page.getByRole('button', { name: 'Gửi tin nhắn', exact: true }).click();
+  const send = requests.find(request => request.method === 'send');
+  assert.equal(send.params.chatId, 'second'); assert.equal(send.params.chatGeneration, 3);
+  assert.equal(requests.some(request => request.method === 'reset'), false);
+});
+
+test('chat tabs support keyboard selection and block switching during a running turn', async t => {
+  const app = await panel(t); const { page, states, emit } = app;
+  chatHandlers(app);
+  await page.getByRole('button', { name: 'Tạo chat mới', exact: true }).click();
+  const second = page.getByRole('tab', { name: 'Chat 2', exact: true });
+  await second.focus(); await second.press('ArrowLeft');
+  await page.waitForFunction(() => document.querySelector('[role="tab"][aria-selected="true"]')?.textContent === 'Chat 1');
+  assert.equal(await page.getByRole('tab', { name: 'Chat 1', exact: true }).evaluate(el => el === document.activeElement), true);
+  emit({ type: 'state', session: { ...states.get(alpha), busy: true } });
+  await page.waitForFunction(() => document.querySelector('#new-chat').disabled);
+  assert.equal(await second.isDisabled(), true);
+  await page.setViewportSize({ width: 320, height: 800 });
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+});
+
+test('history and deltas from before A to B to A cannot modify the selected chat', async t => {
+  const app = await panel(t, messages(80)); const { page, handlers, states, emit } = app;
+  chatHandlers(app);
+  let respond;
+  handlers.set('history', () => new Promise(resolve => { respond = resolve; }));
+  await page.locator('#load-history').click();
+  while (!respond) await new Promise(resolve => setImmediate(resolve));
+  await page.getByRole('button', { name: 'Tạo chat mới', exact: true }).click();
+  await page.getByRole('tab', { name: 'Chat 1', exact: true }).click();
+  await page.waitForFunction(() => document.querySelector('[role="tab"][aria-selected="true"]')?.textContent === 'Chat 1');
+  respond({ result: { ...states.get(alpha), chatGeneration: 0, messages: messages(30), hasMore: false } });
+  emit({ type: 'delta', chatId: 'main', chatGeneration: 0, id: 'stale-chat', delta: 'Must not appear' });
+  emit({ type: 'activity', message: 'Stale requests delivered' });
+  await page.waitForFunction(() => document.querySelector('#activity-text').textContent === 'Stale requests delivered');
+  assert.equal(await page.locator('.message').count(), 50);
+  assert.equal(await page.locator('#messages').textContent().then(text => text.includes('Must not appear')), false);
+});
+
+test('reconnecting accepts a restarted bridge generation and preserves the current draft', async t => {
+  const app = await panel(t); const { page, states, emit, requests } = app;
+  chatHandlers(app);
+  emit({ type: 'state', session: { ...states.get(alpha), chatGeneration: 5 } });
+  emit({ type: 'activity', message: 'Old bridge state delivered' });
+  await page.waitForFunction(() => document.querySelector('#activity-text').textContent === 'Old bridge state delivered');
+  await page.locator('#prompt').fill('Keep draft across bridge restart');
+  await page.locator('#settings-toggle').click(); await page.locator('#reconnect').click();
+  while (requests.filter(request => request.method === 'bind').length < 2) await new Promise(resolve => setImmediate(resolve));
+  await page.waitForFunction(() => !document.querySelector('#new-chat').disabled);
+  await page.locator('#new-chat').click();
+  const create = requests.find(request => request.method === 'chat/new');
+  assert.equal(create.params.chatGeneration, 0);
+  await page.getByRole('tab', { name: 'Chat 1', exact: true }).click();
+  await page.waitForFunction(() => document.querySelector('#prompt').value === 'Keep draft across bridge restart');
 });
 
 test('stream bursts render once per frame and final state wins over pending deltas', async t => {
@@ -421,8 +510,8 @@ test('chat remains usable in light/dark narrow panels and native editor undo wor
   ]);
   const prompt = page.locator('#prompt');
   await prompt.focus(); await page.keyboard.insertText('native undo');
-  await prompt.press('Control+Z'); assert.equal(await prompt.inputValue(), '');
-  await prompt.press('Control+Y'); assert.equal(await prompt.inputValue(), 'native undo');
+  await prompt.press(process.platform === 'darwin' ? 'Meta+Z' : 'Control+Z'); assert.equal(await prompt.inputValue(), '');
+  await prompt.press(process.platform === 'darwin' ? 'Meta+Shift+Z' : 'Control+Y'); assert.equal(await prompt.inputValue(), 'native undo');
   await mkdir(new URL('../test-results/', import.meta.url), { recursive: true });
   for (const width of [320, 390, 600]) for (const colorScheme of ['light', 'dark']) {
     await page.setViewportSize({ width, height: 860 }); await page.emulateMedia({ colorScheme });

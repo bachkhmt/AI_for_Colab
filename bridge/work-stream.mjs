@@ -9,6 +9,7 @@ export function encodeWork(event, streams) {
   const { entries, ...group } = message;
   const order = entries.map(entry => entry.id);
   return { key: event.key, threadId: event.threadId, type: 'workDelta', groupId: message.id,
+    chatId: event.chatId, chatGeneration: event.chatGeneration,
     baseRevision: previous.revision, revision: message.revision, group,
     upsert: entries.filter(entry => fingerprints.get(entry.id) !== previous.fingerprints.get(entry.id)),
     remove: previous.order.filter(id => !fingerprints.has(id)),

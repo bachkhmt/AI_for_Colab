@@ -46,3 +46,13 @@ test('slow WebSocket clients are disconnected at a bounded byte queue', () => {
   assert.equal(closed, 1013);
   assert.deepEqual(sent, ['hello']);
 });
+
+test('full and delta activity envelopes preserve the chat selection generation', () => {
+  const streams = new Map();
+  const event = { key: 'notebook', chatId: 'main', chatGeneration: 3, threadId: 'thread', type: 'work', message: group() };
+  const full = encodeWork(event, streams);
+  const delta = encodeWork({ ...event, message: group(2) }, streams);
+  for (const message of [full, delta]) {
+    assert.equal(message.chatId, 'main'); assert.equal(message.chatGeneration, 3);
+  }
+});
