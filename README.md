@@ -131,6 +131,7 @@ Nếu đã cài tự khởi động, có thể dừng qua **Thiết lập → D�
 | Sidebar báo **Offline** | Mở bridge, kiểm tra có dòng **Colab Codex Sidebar ready**, rồi bấm **⚙ → Kết nối lại**. |
 | Sidebar báo chưa dùng được bộ tự khởi động | Chạy **Install Bridge Autostart.cmd**, kiểm tra ID tiện ích và Reload. Có thể dùng **Start Codex Sidebar.cmd** để chạy thủ công. |
 | Sidebar báo bridge đang chạy là bản cũ | Dừng lượt chat đang chạy, dừng bridge cũ, rồi mở lại bằng bản mã nguồn mới. Nếu ID/đường dẫn đổi, cài lại tự khởi động. |
+| `thread … already has an active writer` | Một phiên Codex khác đang giữ quyền ghi chat. Bản mới tự tạo nhánh từ lịch sử đã kết thúc khi lỗi xuất hiện lúc khôi phục chat, trước khi gửi lượt mới; giữ lịch sử trên sidebar và chat gốc. Nếu lượt cũ còn đang chạy, chờ hoặc dừng nó rồi gửi lại. Không xóa file khóa hoặc tạo chat mới để xử lý lỗi này. |
 | Sidebar báo **Chưa đăng nhập** | Chạy `codex login` và `codex login status`, sau đó khởi động lại bridge. |
 | Sidebar báo thiếu cấu hình hoặc sai khóa ghép cặp | Chạy `npm.cmd run setup` trong đúng thư mục dự án, rồi tải lại tiện ích. |
 | Có **Local** nhưng notebook chưa kết nối | Bấm **Kết nối notebook** và xem Colab có đang chờ xác nhận **Connect** không. Nếu kết nối hết thời gian, chọn **⚙ → Quyền kết nối Colab**, đặt **Local network access / Loopback network** thành **Allow** cho Colab, rồi thử lại. |
@@ -147,6 +148,7 @@ Chrome Side Panel → bridge WebSocket cục bộ tại `127.0.0.1:8766` → Cod
 - `npm run test:ui` thử tiện ích trên Chromium. Thêm `-- --colab` để đọc notebook trống công khai trên Colab thật. Cài trình duyệt kiểm thử bằng `npx playwright install chromium`. Dừng bridge trước vì bài kiểm thử dùng cùng cổng.
 - `npm run test:colab` thử kết nối với notebook trống công khai trong hồ sơ Chromium sạch.
 - `npm run test:autostart` thử Chrome → bộ khởi động Windows → bridge ngầm, mở nhiều sidebar, công tắc, Dừng và khởi động lại. Cần đã cài tự khởi động và bridge đang dừng; không gửi lượt Codex hay sửa notebook.
+- `npm run test:writer` tái hiện khóa ghi bằng hai app-server thật và kiểm tra phục hồi nhánh, giữ công cụ notebook; không gửi lượt model hay gọi công cụ notebook. Các thread test được xóa khi kết thúc.
 - `npm run bench:sidebar -- optimized` đo dữ liệu nhật ký truyền qua bridge, tái sử dụng DOM và số lần tô màu code.
 - `npm run bench:storage` thử 20 notebook × 300 tin nhắn qua 2.020 lần mở; đo RAM, giới hạn cache và lượng ghi khi lưu một notebook.
 - `npm run bench:attachments -- baseline` đo trích xuất PDF trên luồng chính; thay `baseline` bằng `optimized` để đo worker. Không gọi model hoặc dùng file người dùng.

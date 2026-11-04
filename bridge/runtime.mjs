@@ -410,7 +410,30 @@ export class SidebarService extends EventEmitter {
       developerInstructions: notebookInstructions(session.key),
       ...(session.model ? { model: session.model } : {}),
     };
-    if (session.threadId) await this.codex.request('thread/resume', { ...params, threadId: session.threadId, excludeTurns: true });
+    if (session.threadId) {
+      try { await this.codex.request('thread/resume', { ...params, threadId: session.threadId, excludeTurns: true }); }
+      catch (error) {
+        const previous = session.threadId;
+        if (!error.message?.includes(previous) || !/already has an active writer/i.test(error.message)) throw error;
+        // Recover only before turn/start. Never replay input or a notebook tool.
+        // The other writer keeps its original thread and OS lock untouched.
+        const history = await this.codex.request('thread/turns/list', {
+          threadId: previous, sortDirection: 'desc', limit: 1, itemsView: 'notLoaded',
+        });
+        if (!Array.isArray(history.data)) throw new Error('Chưa xác nhận được trạng thái chat đang mở ở phiên Codex khác. Hãy đóng chat đó rồi gửi lại.');
+        const last = history.data[0];
+        if (last && (!last.id || !['completed', 'interrupted', 'failed'].includes(last.status))) {
+          throw new Error('Chat này đang được phiên Codex khác xử lý. Chờ hoặc dừng lượt đó rồi gửi lại; chưa tạo nhánh hay chạy công cụ notebook.');
+        }
+        const fork = await this.codex.request('thread/fork', { ...params, threadId: previous, excludeTurns: true,
+          ...(last ? { lastTurnId: last.id } : {}) });
+        if (!fork.thread?.id || fork.thread.id === previous) throw new Error('Không tạo được nhánh chat riêng. Lịch sử cũ được giữ nguyên.');
+        this.threadSessions.delete(previous);
+        session.threadId = fork.thread.id;
+        session.model = fork.model || session.model;
+        this.push(session, 'activity', { message: 'Đã tiếp tục trên nhánh chat riêng, giữ lịch sử đã hoàn tất. Chat cũ vẫn được giữ nguyên.' });
+      }
+    }
     else {
       const result = await this.codex.request('thread/start', { ...params, dynamicTools: dynamicTools(), serviceName: 'colab_codex_sidebar' });
       session.threadId = result.thread.id;

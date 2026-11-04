@@ -16,6 +16,7 @@
     "test:ui": "node scripts/smoke-ui.mjs",
     "test:colab": "node scripts/smoke-colab.mjs",
     "test:autostart": "node scripts/smoke-autostart.mjs",
+    "test:writer": "node scripts/smoke-writer-recovery.mjs",
     "bench:sidebar": "node scripts/bench-sidebar.mjs",
     "bench:attachments": "node scripts/bench-attachments.mjs",
     "bench:storage": "node --expose-gc scripts/bench-storage.mjs",
