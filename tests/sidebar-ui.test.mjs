@@ -236,6 +236,7 @@ test('highlighted code and its copy control remain intact after status updates',
   await page.waitForFunction(() => document.querySelector('#activity-text').textContent === 'State delivered');
   assert.equal(await page.evaluate(() => window.originalCode.isConnected), true);
   assert.equal(await page.locator('.code-header button').textContent(), 'Đã chép');
+  assert.equal(await page.locator('.message-header').count(), 0);
 });
 
 test('leaving Colab hides history controls and returning restores the draft', async t => {

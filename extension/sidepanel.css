@@ -241,21 +241,16 @@ main {
 
 #messages { padding: 4px 0 14px; }
 .message { margin: 14px 0 21px; }
-.message-header {
-  display: flex;
-  align-items: center;
-  gap: 6px;
+.message-error {
   margin-bottom: 5px;
-  color: var(--muted);
+  color: var(--error);
   font-size: 13px;
-  font-weight: 600;
 }
 .message-body { font-size: 14px; line-height: 1.65; overflow-wrap: anywhere; }
 .message-body p { margin: 0 0 9px; white-space: pre-wrap; }
 .message-body p:last-child { margin-bottom: 0; }
 .message.user { width: fit-content; max-width: 88%; margin-left: auto; }
-.message.user .message-header { justify-content: flex-end; }
-.message.user:not(.failed) .message-header { display: none; }
+.message.user .message-error { text-align: right; }
 .message.user .message-body {
   padding: 12px 16px;
   border-radius: 20px;
@@ -264,7 +259,6 @@ main {
   font-weight: 400;
 }
 .message.user .message-body:empty { display: none; }
-.message.failed .message-header::after { content: "Gửi lỗi"; color: var(--error); }
 
 .message.work { margin-block: 16px 20px; }
 .work-log { color: var(--muted); font-size: 13px; line-height: 1.5; }

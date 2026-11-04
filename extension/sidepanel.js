@@ -199,10 +199,14 @@ function renderMessage(message) {
       renderedText.set(container, JSON.stringify(message));
       return;
     }
-    const header = document.createElement('div'); header.className = 'message-header';
-    header.textContent = message.role === 'user' ? 'Bạn' : 'Codex';
+    container.setAttribute('aria-label', message.role === 'user' ? 'Tin nhắn của bạn' : 'Phản hồi của trợ lý');
+    const failure = document.createElement('div');
+    failure.className = 'message-error';
+    failure.textContent = 'Gửi lỗi';
+    failure.setAttribute('role', 'status');
+    failure.hidden = true;
     const body = document.createElement('div'); body.className = 'message-body';
-    container.append(header);
+    container.append(failure);
     if (message.attachments?.length) {
       const list = document.createElement('ul');
       list.className = 'attachment-list message-files';
@@ -221,6 +225,7 @@ function renderMessage(message) {
     return;
   }
   container.classList.toggle('failed', !!message.failed);
+  container.querySelector('.message-error').hidden = !message.failed;
   if (renderedText.get(container) !== message.text) {
     renderMarkdown(container.querySelector('.message-body'), message.text);
     renderedText.set(container, message.text);
