@@ -44,20 +44,28 @@ async def main():
                     message = json.loads(line)
                     method = message["method"]
                     params = message.get("params", {})
-                    if method == "tools/list":
-                        tools = await client.list_tools()
-                        result = {"tools": [tool.model_dump(mode="json", by_alias=True, exclude_none=True) for tool in tools]}
-                    elif method == "tools/call":
-                        response = await client.call_tool(params["name"], params.get("arguments", {}), raise_on_error=False)
-                        result = {
-                            "content": [item.model_dump(mode="json", by_alias=True, exclude_none=True) for item in response.content],
-                            "isError": response.is_error,
-                        }
-                        if response.structured_content is not None:
-                            result["structuredContent"] = response.structured_content
-                    else:
+                    timeout = params.get("timeoutMs", 120_000) / 1000
+                    async def dispatch():
+                        if method == "tools/list":
+                            tools = await client.list_tools()
+                            return {"tools": [tool.model_dump(mode="json", by_alias=True, exclude_none=True) for tool in tools]}
+                        if method == "tools/call":
+                            response = await client.call_tool(params["name"], params.get("arguments", {}), raise_on_error=False)
+                            result = {
+                                "content": [item.model_dump(mode="json", by_alias=True, exclude_none=True) for item in response.content],
+                                "isError": response.is_error,
+                            }
+                            if response.structured_content is not None:
+                                result["structuredContent"] = response.structured_content
+                            return result
                         raise ValueError(f"Unsupported method: {method}")
+                    result = await asyncio.wait_for(dispatch(), timeout=timeout)
                     emit({"id": message["id"], "result": result})
+                except TimeoutError:
+                    emit({"id": message["id"], "error": {"code": "COLAB_TIMEOUT", "message": "Colab operation timed out. Reconnect the notebook; do not automatically repeat edits or execution."}})
+                    # A canceled frontend operation may still be running remotely.
+                    # Do not consume queued requests on this transport.
+                    break
                 except Exception as error:
                     emit({"id": (message or {}).get("id"), "error": {"message": str(error)}})
     finally:

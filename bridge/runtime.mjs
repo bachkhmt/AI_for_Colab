@@ -8,6 +8,8 @@ import { attachmentInput, decodeAttachments } from './attachments.mjs';
 import { colabConnectionUrl, notebookIdentity, notebookInstructions, dynamicTools, requiresExecution } from './policy.mjs';
 
 export const COLAB_PACKAGE = 'git+https://github.com/googlecolab/colab-mcp@b9ab3899e0f1fa493390b1fd6d54aa2e464ecdf1';
+const RECONNECT_MESSAGE = 'Kết nối notebook đã ngắt hoặc hết thời gian chờ. Bấm "Kết nối notebook" trong sidebar. Không tự thử lại công cụ. Nếu vừa sửa hoặc chạy cell, thao tác có thể đã hoàn tất; hãy kiểm tra trạng thái trước khi lặp lại.';
+const isColabTimeout = error => error?.code === 'COLAB_TIMEOUT' || error?.code === 'RPC_TIMEOUT';
 
 export async function findExecutable(name) {
   if (name === 'codex' && process.env.CODEX_BINARY) return process.env.CODEX_BINARY;
@@ -70,12 +72,18 @@ export class CodexRuntime extends EventEmitter {
 }
 
 export class ColabWorker extends EventEmitter {
-  constructor(root) { super(); this.root = root; }
+  constructor(root, { timeouts = {} } = {}) {
+    super(); this.root = root;
+    this.timeouts = { discovery: 8000, read: 20_000, execution: 120_000, connection: 75_000, fallback: 2000, ...timeouts };
+    this.requestChain = Promise.resolve();
+  }
   async start() {
+    if (this.closed) throw new Error(RECONNECT_MESSAGE);
     if (this.starting) return this.starting;
     if (this.rpc && !this.rpc.closed) return this;
     this.starting = (async () => {
       const uvx = await findExecutable('uvx');
+      if (this.closed) throw new Error(RECONNECT_MESSAGE);
       const child = spawn(uvx, ['--from', COLAB_PACKAGE, 'python', path.join(this.root, 'bridge/colab_worker.py')], {
         stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
         env: { ...process.env, PYTHONUTF8: '1', PYTHONUNBUFFERED: '1' },
@@ -94,8 +102,28 @@ export class ColabWorker extends EventEmitter {
     })();
     try { return await this.starting; } finally { this.starting = null; }
   }
-  async request(method, params = {}) { await this.start(); return this.rpc.request(method, params); }
-  close() { this.rpc?.close(); }
+  async request(method, params = {}, { beforeDispatch } = {}) {
+    await this.start();
+    const rpc = this.rpc;
+    const operation = this.requestChain.then(async () => {
+      if (this.closed || rpc.closed || this.rpc !== rpc) throw new Error(RECONNECT_MESSAGE);
+      beforeDispatch?.();
+      const timeoutMs = method === 'tools/list' ? this.timeouts.discovery
+        : params.name === 'open_colab_browser_connection' ? this.timeouts.connection
+        : requiresExecution({ name: params.name || '' }) ? this.timeouts.execution : this.timeouts.read;
+      try {
+        return await rpc.request(method, { ...params, timeoutMs }, timeoutMs + this.timeouts.fallback);
+      } catch (error) {
+        if (!isColabTimeout(error)) throw error;
+        this.close();
+        throw Object.assign(new Error(`${RECONNECT_MESSAGE} (${params.name || method}: ${timeoutMs} ms)`), { code: 'COLAB_TIMEOUT' });
+      }
+    });
+    // Always settle the queue, but preserve the failure for this caller.
+    this.requestChain = operation.catch(() => {});
+    return operation;
+  }
+  close() { this.closed = true; this.rpc?.close(); }
 }
 
 export class SidebarService extends EventEmitter {
@@ -154,37 +182,68 @@ export class SidebarService extends EventEmitter {
   publish(session) { this.push(session, 'state', { session: this.snapshot(session) }); }
 
   async worker(session) {
+    if (session.needsReconnect) throw new Error(RECONNECT_MESSAGE);
     if (!session.worker || session.worker.rpc?.closed) {
+      session.toolCache = null; session.toolDiscovery = null;
       const worker = session.worker = this.workerFactory();
       worker.on('message', message => {
-        if (message.method === 'browser/open') {
+        if (message.method === 'browser/open' && session.worker === worker && !session.needsReconnect) {
           try { session.openColab?.(colabConnectionUrl(session.url || session.key, message.params.url)); }
           catch (error) { this.push(session, 'error', { message: error.message }); }
         }
       });
-      worker.on('exit', () => { if (session.worker === worker) { session.connected = false; this.publish(session); } });
+      worker.on('exit', () => { if (session.worker === worker) this.disconnectWorker(session, worker); });
     }
-    await session.worker.start();
-    return session.worker;
+    const worker = session.worker;
+    await worker.start();
+    this.checkWorker(session, worker);
+    return worker;
   }
 
-  async listTools(session) {
+  checkWorker(session, worker) {
+    if (session.worker !== worker || session.needsReconnect || worker.closed || worker.rpc?.closed) {
+      throw new Error('Kết nối notebook đã thay đổi. ' + RECONNECT_MESSAGE);
+    }
+  }
+
+  disconnectWorker(session, worker) {
+    if (session.worker !== worker) return;
+    session.worker = null;
+    session.toolCache = null; session.toolDiscovery = null;
+    session.connected = false; session.needsReconnect = true; session.allowExecution = false;
+    worker?.close();
+    this.publish(session);
+  }
+
+  async listTools(session, { refresh = false } = {}) {
     const worker = await this.worker(session);
-    const { tools } = await worker.request('tools/list');
-    session.tools = tools.filter(tool => tool.name !== 'open_colab_browser_connection');
-    session.connected = session.tools.length > 0;
-    return session.tools;
+    if (session.toolDiscovery?.worker === worker) return session.toolDiscovery.promise;
+    if (!refresh && session.toolCache?.worker === worker && session.toolCache.expiresAt > Date.now()) return session.toolCache.tools;
+    const discovery = { worker };
+    discovery.promise = (async () => {
+      try {
+        const result = await worker.request('tools/list', {}, { beforeDispatch: () => this.checkWorker(session, worker) });
+        this.checkWorker(session, worker);
+        const tools = result.tools.filter(tool => tool.name !== 'open_colab_browser_connection');
+        session.toolCache = { worker, tools, expiresAt: Date.now() + 30_000 };
+        session.connected = tools.length > 0;
+        return tools;
+      } catch (error) {
+        if (session.worker === worker) {
+          session.toolCache = null;
+          if (isColabTimeout(error)) this.disconnectWorker(session, worker);
+        }
+        throw error;
+      } finally { if (session.toolDiscovery === discovery) session.toolDiscovery = null; }
+    })();
+    session.toolDiscovery = discovery;
+    return discovery.promise;
   }
 
   release(session, owner) {
     if (!session || session.connectionOwner !== owner) return;
-    const worker = session.worker;
-    session.worker = null;
     session.connectionOwner = null;
-    session.connected = false;
-    session.allowExecution = false;
-    worker?.close();
-    this.publish(session);
+    this.disconnectWorker(session, session.worker);
   }
 
   async connect(session, openColab, owner) {
@@ -193,20 +252,36 @@ export class SidebarService extends EventEmitter {
     session.connectionOwner = owner;
     session.connecting = true;
     session.openColab = openColab;
+    session.needsReconnect = false;
+    let worker;
     try {
       if (session.worker && !session.worker.rpc?.closed && session.wasConnected) {
-        const tools = await this.listTools(session).catch(() => []);
-        if (!tools.length) { session.worker.close(); session.worker = null; }
+        const previousWorker = session.worker;
+        const tools = await this.listTools(session, { refresh: true }).catch(() => []);
+        if (!tools.length && session.worker === previousWorker) this.disconnectWorker(session, previousWorker);
       }
-      const worker = await this.worker(session);
+      if (session.connectionOwner !== owner) throw new Error(RECONNECT_MESSAGE);
+      // Explicit user reconnect may replace a worker whose health probe timed out.
+      session.needsReconnect = false;
+      worker = await this.worker(session);
+      if (session.connectionOwner !== owner) throw new Error(RECONNECT_MESSAGE);
       this.push(session, 'activity', { message: 'Đang kết nối notebook… Chấp nhận yêu cầu kết nối trong Colab nếu xuất hiện.' });
-      const result = await worker.request('tools/call', { name: 'open_colab_browser_connection', arguments: {} });
-      const tools = await this.listTools(session);
+      const result = await worker.request('tools/call', { name: 'open_colab_browser_connection', arguments: {} }, {
+        beforeDispatch: () => {
+          this.checkWorker(session, worker);
+          if (session.connectionOwner !== owner) throw new Error(RECONNECT_MESSAGE);
+        },
+      });
+      this.checkWorker(session, worker);
+      const tools = await this.listTools(session, { refresh: true });
       this.publish(session);
       if (!session.connected) throw new Error('Chưa kết nối được. Trong Chrome, cho phép Colab truy cập mạng cục bộ (⚙ → Quyền kết nối Colab), rồi thử lại. Nếu Colab hỏi kết nối MCP, bấm Connect.');
       session.wasConnected = true;
       this.push(session, 'activity', { message: `Đã kết nối notebook · ${tools.length} công cụ` });
       return { connected: true, toolCount: tools.length, result };
+    } catch (error) {
+      if (worker && session.worker === worker) this.disconnectWorker(session, worker);
+      throw error;
     } finally { session.connecting = false; session.openColab = null; }
   }
 
@@ -288,6 +363,9 @@ export class SidebarService extends EventEmitter {
     const session = [...this.sessions.values()].find(item => item.threadId === params.threadId);
     if (id !== undefined && method) {
       if (method === 'item/tool/call' && session) {
+        const started = performance.now();
+        let activeWorker;
+        const toolName = params.tool === 'colab_list_tools' ? 'Danh sách công cụ' : 'Công cụ notebook';
         try {
           this.push(session, 'activity', { message: params.tool === 'colab_list_tools' ? 'Đang đọc danh sách công cụ notebook…' : `Notebook · ${params.arguments?.name || params.tool}` });
           let result;
@@ -296,19 +374,40 @@ export class SidebarService extends EventEmitter {
             result = { connected: session.connected, tools };
           }
           else if (params.tool === 'colab_call_tool') {
+            activeWorker = await this.worker(session);
             const tools = await this.listTools(session);
             const args = typeof params.arguments === 'string' ? JSON.parse(params.arguments) : params.arguments;
             const tool = tools.find(item => item.name === args.name);
             if (!tool) throw new Error('Tool unavailable. Discover live tools with colab_list_tools.');
-            if (!session.allowExecution && requiresExecution(tool)) throw new Error('Execution is disabled. Ask the user to enable "Cho phép chạy cell" in the sidebar. Do not bypass this denial.');
-            result = await session.worker.request('tools/call', { name: tool.name, arguments: args.arguments || {} });
+            const beforeDispatch = () => {
+              this.checkWorker(session, activeWorker);
+              if (!session.allowExecution && requiresExecution(tool)) throw new Error('Execution is disabled. Ask the user to enable "Cho phép chạy cell" in the sidebar. Do not bypass this denial.');
+            };
+            beforeDispatch();
+            result = await activeWorker.request('tools/call', { name: tool.name, arguments: args.arguments || {} }, { beforeDispatch });
+            this.checkWorker(session, activeWorker);
+            if (result.isError) {
+              session.toolCache = null;
+              const text = result.content?.filter(item => item.type === 'text').map(item => item.text).join('\n') || '';
+              if (/timed out while waiting for (?:a )?response|request timed out|timed out: tools\//i.test(text)) {
+                throw Object.assign(new Error(RECONNECT_MESSAGE), { code: 'COLAB_TIMEOUT' });
+              }
+            }
           } else throw new Error('Unsupported notebook tool');
           const contentItems = result.content?.map(item => item.type === 'image'
             ? { type: 'inputImage', imageUrl: `data:${item.mimeType};base64,${item.data}` }
             : { type: 'inputText', text: item.text || JSON.stringify(item) }) || [{ type: 'inputText', text: JSON.stringify(result) }];
           this.codex.rpc.reply(id, { success: !result.isError, contentItems });
+          this.push(session, 'activity', { message: `${toolName} · ${(performance.now() - started).toFixed(1)} giây${result.isError ? ' · có lỗi' : ''}` });
           this.publish(session);
-        } catch (error) { this.codex.rpc.reply(id, { success: false, contentItems: [{ type: 'inputText', text: error.message }] }); }
+        } catch (error) {
+          if (activeWorker && session.worker === activeWorker) {
+            session.toolCache = null;
+            if (isColabTimeout(error)) this.disconnectWorker(session, activeWorker);
+          }
+          this.codex.rpc.reply(id, { success: false, contentItems: [{ type: 'inputText', text: error.message }] });
+          this.push(session, 'activity', { message: `${toolName} · ${(performance.now() - started).toFixed(1)} giây · có lỗi` });
+        }
       } else if (method === 'item/commandExecution/requestApproval' || method === 'item/fileChange/requestApproval') {
         this.codex.rpc.reply(id, { decision: 'decline' });
       } else if (method === 'item/permissions/requestApproval') {

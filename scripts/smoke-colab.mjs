@@ -52,7 +52,12 @@ try {
   const { tools } = await worker.request('tools/list');
   assert.ok(tools.some(tool => tool.name === 'get_cells'));
   console.log(`PASS: Real Google Colab browser frontend connected. Tools: ${tools.filter(tool => tool.name !== 'open_colab_browser_connection').map(tool => tool.name).join(', ')}`);
-  const result = await worker.request('tools/call', { name: 'get_cells', arguments: { cellIndexStart: 0, cellIndexEnd: 1 } });
-  assert.equal(result.isError, false, JSON.stringify(result.content));
-  console.log('PASS: Read a cell from the public blank Colab notebook. No cell was run.');
+  const timings = [];
+  for (let read = 0; read < 3; read++) {
+    const started = performance.now();
+    const result = await worker.request('tools/call', { name: 'get_cells', arguments: { cellIndexStart: 0, cellIndexEnd: 0, includeOutputs: false } });
+    assert.equal(result.isError, false, JSON.stringify(result.content));
+    timings.push(Math.round(performance.now() - started));
+  }
+  console.log(`PASS: Three bounded reads from the public blank Colab notebook: ${timings.join(', ')} ms. No cell was run.`);
 } finally { await browser?.close(); worker.close(); }

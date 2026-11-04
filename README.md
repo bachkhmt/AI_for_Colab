@@ -77,6 +77,8 @@ npm.cmd start
 - Dấu **+** trong ô chat dùng để đính kèm file. Bạn cũng có thể kéo thả file hoặc dán ảnh. Tối đa **5 file, tổng 10 MB**. Hỗ trợ ảnh, PDF, DOCX, CSV, JSON, notebook và các định dạng mã nguồn thông dụng. Với ZIP, Codex nhận danh sách và trích đoạn từ một số file văn bản bên trong. File đính kèm đi vào cuộc chat Codex.
 - **Cho phép chạy cell** mặc định tắt. Tùy chọn này kiểm soát việc chạy code. Nếu chỉ muốn đọc, hãy ghi rõ “đừng sửa hoặc chạy cell” trong yêu cầu. **Dừng** ngắt lượt Codex. Nếu cell đã bắt đầu chạy, dùng nút dừng của Colab để ngắt cell.
 - Dấu **+** ở đầu sidebar bắt đầu chat mới. Chat, model và lịch sử được lưu riêng theo URL notebook trên máy đang chạy bridge.
+- Khi đọc tổng quan, Codex bắt đầu với tối đa 10 cell, chưa lấy output, rồi đọc tiếp khi cần. Output dài hoặc hình ảnh có thể làm phản hồi lớn; chỉ yêu cầu output của những cell cần xem.
+- Nếu đọc cell không phản hồi sau khoảng 20 giây, bridge ngắt worker bị treo để tránh các lượt chờ nối tiếp. Bấm **Kết nối notebook** rồi gửi lại yêu cầu. Thao tác sửa/chạy bị timeout có thể đã hoàn tất trên Colab; kiểm tra notebook trước khi lặp lại.
 
 ## Dùng chung notebook với teammate
 
@@ -103,6 +105,7 @@ Chrome Side Panel → bridge WebSocket cục bộ tại `127.0.0.1:8766` → Cod
 
 - `npm test` kiểm tra khóa notebook, cách ly phiên và quyền chạy cell.
 - `npm run test:live -- --turn` thử app-server và Colab MCP thật với notebook giả lập. Lệnh dùng một lượt Codex.
+- `node scripts/smoke-timeout.mjs` thử worker Python thật với một notebook giả không phản hồi và một notebook giả vẫn hoạt động; không dùng lượt Codex hay chạy cell.
 - `npm run test:ui` thử tiện ích trên Chromium. Thêm `-- --colab` để đọc notebook trống công khai trên Colab thật. Cài trình duyệt kiểm thử bằng `npx playwright install chromium`. Dừng bridge trước vì bài kiểm thử dùng cùng cổng.
 - `npm run test:colab` thử kết nối với notebook trống công khai trong hồ sơ Chromium sạch.
 - `npm run package` tạo bản ZIP tại `dist/colab-codex-sidebar.zip`.

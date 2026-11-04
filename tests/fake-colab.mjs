@@ -7,7 +7,7 @@ export const fakeTools = [
   { name: 'execute_cell', description: 'Execute a cell', inputSchema: { type: 'object', properties: { index: { type: 'integer' } } } },
 ];
 
-export async function fakeColab(browserUrl) {
+export async function fakeColab(browserUrl, { onCall } = {}) {
   const parameters = new URLSearchParams(new URL(browserUrl).hash.slice(1));
   const token = parameters.get('mcpProxyToken');
   const port = parameters.get('mcpProxyPort');
@@ -22,7 +22,8 @@ export async function fakeColab(browserUrl) {
     else if (request.method === 'tools/call') {
       calls.push(request.params);
       const text = request.params.name === 'list_cells' ? 'Cell 0: print("sidebar test")' : `${request.params.name} successful`;
-      result = { content: [{ type: 'text', text }], isError: false };
+      result = onCall ? onCall(request.params) : { content: [{ type: 'text', text }], isError: false };
+      if (result === undefined) return; // Simulate a frontend that never responds.
     } else if (request.method === 'ping') result = {};
     else { socket.send(JSON.stringify({ jsonrpc: '2.0', id: request.id, error: { code: -32601, message: 'Unknown test method' } })); return; }
     socket.send(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }));

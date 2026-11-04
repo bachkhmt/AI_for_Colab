@@ -18,7 +18,7 @@ export class JsonProcess extends EventEmitter {
         if (!pending) return;
         this.pending.delete(message.id);
         clearTimeout(pending.timer);
-        if (message.error) pending.reject(new Error(message.error.message || JSON.stringify(message.error)));
+        if (message.error) pending.reject(Object.assign(new Error(message.error.message || JSON.stringify(message.error)), { code: message.error.code }));
         else pending.resolve(message.result);
       } else this.emit('message', message);
     });
@@ -47,7 +47,7 @@ export class JsonProcess extends EventEmitter {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         this.pending.delete(id);
-        reject(new Error(`Timed out: ${method}`));
+        reject(Object.assign(new Error(`Timed out: ${method}`), { code: 'RPC_TIMEOUT' }));
       }, timeout);
       this.pending.set(id, { resolve, reject, timer });
       try { this.write({ id, method, params }); }
