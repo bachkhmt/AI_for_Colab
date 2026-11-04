@@ -2,15 +2,22 @@ import http from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
-import { timingSafeEqual } from 'node:crypto';
+import { timingSafeEqual, randomUUID } from 'node:crypto';
 import { WebSocketServer, WebSocket } from 'ws';
 import { SidebarService } from './runtime.mjs';
 import { MAX_ATTACHMENT_PAYLOAD } from './attachments.mjs';
 import { encodeWork, sendBounded } from './work-stream.mjs';
+import { acquireProcessLock } from './process-lock.mjs';
+import { IdleShutdown } from './idle-shutdown.mjs';
+import { projectIdentity } from './bridge-control.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const stateDir = process.env.COLAB_CODEX_STATE_DIR || path.join(root, '.state');
 const config = JSON.parse(await readFile(path.join(stateDir, 'config.json'), 'utf8').catch(() => { throw new Error('Run npm run setup first.'); }));
+const serverLock = await acquireProcessLock(path.join(stateDir, 'bridge.lock'));
+if (!serverLock) { console.log('Bridge is already running for this installation.'); process.exit(0); }
+const instanceId = randomUUID();
+const managed = process.env.COLAB_CODEX_AUTOSTART === '1';
 const service = new SidebarService(root, { stateDir });
 await service.load();
 service.on('serviceError', error => console.error('[service]', error.message));
@@ -39,7 +46,13 @@ server.on('upgrade', (request, socket, head) => {
 });
 
 const clients = new Set();
+let closing = false, stopRequested = false;
 const send = (ws, value) => sendBounded(ws, JSON.stringify(value));
+const busy = () => [...service.sessions.values()].some(session => session.busy || session.pendingSend || session.connecting || session.loading);
+const sidebarCount = () => [...clients].filter(client => client.authenticated && client.origin && client.ws.readyState === WebSocket.OPEN).length;
+const idleMs = Number(process.env.COLAB_CODEX_IDLE_MS) || 120_000;
+const idle = managed ? new IdleShutdown({ idleMs, clients: sidebarCount,
+  busy: () => busy() || Boolean(service.saving || service.dirty), stop: () => shutdown('idle') }) : null;
 service.on('event', event => {
   const serialized = new Map();
   for (const client of clients) {
@@ -51,7 +64,7 @@ service.on('event', event => {
   }
 });
 wss.on('connection', (ws, request) => {
-  const client = { ws, authenticated: false, session: null, workStreams: new Map() };
+  const client = { ws, origin: request.headers.origin, authenticated: false, session: null, workStreams: new Map() };
   const timer = setTimeout(() => ws.close(1008, 'Authentication timeout'), 5000);
   clients.add(client);
   ws.on('error', () => {});
@@ -64,10 +77,19 @@ wss.on('connection', (ws, request) => {
       if (!client.authenticated) {
         if (method !== 'auth' || !validToken(params.token)) { ws.close(1008, 'Invalid pairing key'); return; }
         clearTimeout(timer); client.authenticated = true; client.workDelta = params.capabilities?.workDelta === true;
-        send(ws, { id, result: { version: '0.1.0', attachments: true, workDelta: true } }); return;
+        send(ws, { id, result: { version: '0.1.0', attachments: true, workDelta: true, bridgeControl: true, managed } }); return;
       }
       let result;
-      if (method === 'shutdown' && !request.headers.origin) { send(ws, { id, result: {} }); setImmediate(shutdown); return; }
+      if (method === 'bridge/status') {
+        send(ws, { id, result: { instanceId, projectId: projectIdentity(root), managed, stopping: closing || stopRequested, busy: busy(), sidebars: sidebarCount() } }); return;
+      }
+      if (method === 'bridge/stop' || (method === 'shutdown' && !request.headers.origin)) {
+        if (closing || stopRequested) { send(ws, { id, result: { stopped: true } }); return; }
+        if (busy()) throw new Error('Có phiên đang xử lý. Dừng lượt chat hoặc chờ kết nối hoàn tất trước khi dừng bridge.');
+        stopRequested = true;
+        send(ws, { id, result: { stopped: true } }); setImmediate(() => shutdown('user')); return;
+      }
+      if (closing || stopRequested) throw new Error('Bridge đang dừng.');
       if (method === 'bind') {
         const next = service.bind(params);
         if (client.session !== next) { service.release(client.session, client); service.detach(client.session, client); }
@@ -116,17 +138,22 @@ wss.on('connection', (ws, request) => {
   });
 });
 
-server.on('error', error => { console.error(error.code === 'EADDRINUSE' ? 'Bridge is already running on port ' + config.port : error.message); service.close(); process.exit(1); });
+server.on('error', async error => {
+  console.error(error.code === 'EADDRINUSE' ? 'Bridge is already running on port ' + config.port : error.message);
+  idle?.close(); await service.close(); await serverLock.release(); process.exit(1);
+});
 server.listen(config.port, '127.0.0.1', () => console.log(`Colab Codex Sidebar ready: http://127.0.0.1:${config.port}/health\nLoad the extension/ folder in Chrome. Press Ctrl+C to stop.`));
-let closing = false;
-async function shutdown() {
+async function shutdown(reason = 'user') {
   if (closing) return; closing = true;
+  idle?.close();
+  for (const client of clients) if (client.authenticated) send(client.ws, { event: { type: 'bridge/stopping', reason } });
   for (const client of clients) client.ws.close(1001, 'Bridge stopped');
   const deadline = setTimeout(() => process.exit(1), 10_000).unref();
   await service.close();
   await Promise.all([new Promise(resolve => wss.close(resolve)), new Promise(resolve => server.close(resolve))]);
+  await serverLock.release();
   if (process.connected) process.disconnect();
   clearTimeout(deadline);
 }
-process.on('SIGINT', shutdown); process.on('SIGTERM', shutdown);
-if (process.connected) process.on('disconnect', shutdown);
+process.on('SIGINT', () => shutdown()); process.on('SIGTERM', () => shutdown());
+if (process.connected) process.on('disconnect', () => shutdown());

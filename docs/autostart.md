@@ -1,0 +1,56 @@
+# Tự khởi động bridge khi mở sidebar
+
+## Hành vi
+
+Sidebar thử kết nối bridge có sẵn trước. Khi mở sidebar mà bridge chưa chạy và **Tự khởi động bridge** đang bật, sidebar gọi Native Messaging để mở bridge ngầm. Không gọi bộ khởi động trong service worker lúc Chrome khởi động, khi cài/Reload extension hoặc khi chỉ đổi tab.
+
+Bridge có sẵn được xác thực bằng pairing key trước khi dùng lại, đồng thời kiểm tra đúng bản cài. Mở nhiều sidebar không tạo nhiều bridge. Một khóa khởi động điều phối các yêu cầu đồng thời; khóa tiến trình tại server ngăn hai bản cùng ghi lịch sử. Khi bấm Khởi động ngay sau Dừng, bộ khởi động chờ phiên cũ đóng và nhả khóa trước khi mở phiên mới.
+
+**Tự khởi động bridge** lưu trong `chrome.storage.local`, áp dụng theo hồ sơ Chrome. Tắt không dừng bridge đang chạy. **Khởi động bridge** là thao tác chủ động nên dùng được cả khi công tắc tắt.
+
+**Dừng bridge** lưu trạng thái dừng tạm trong `chrome.storage.session`, phát thông báo cho mọi sidebar rồi dừng sau khi ghi lịch sử. Các sidebar còn mở không tự bật lại do timer kết nối. Mở sidebar mới trong cùng phiên Chrome cũng giữ trạng thái dừng. Bấm Khởi động/Kết nối lại để bỏ dừng tạm; khởi động lại Chrome, Reload/cập nhật hoặc tắt extension sẽ xóa vùng session. Muốn giữ tắt qua các phiên, dùng công tắc tự khởi động. [Vòng đời storage.session](https://developer.chrome.com/docs/extensions/reference/api/storage#session)
+
+Server từ chối Dừng nếu bất kỳ notebook nào còn lượt chạy, đang chuẩn bị gửi hoặc đang kết nối/tải lịch sử. Nút Dừng trong ô chat vẫn chỉ ngắt lượt trả lời; nút Dừng bridge trong Thiết lập dừng dịch vụ dùng chung trên máy.
+
+Bridge tự mở tự dừng sau khoảng 2 phút không có sidebar, không có tác vụ và không có dữ liệu đang/chờ ghi. Bridge chạy thủ công tiếp tục giữ vòng đời thủ công. Tự khởi động chỉ mở dịch vụ; không gửi prompt, chạy cell hay tự kết nối notebook Colab.
+
+## Cài đặt và gỡ
+
+`Install Bridge Autostart.cmd` hoặc `npm.cmd run install:autostart` tạo hai file riêng trên máy:
+
+- `.state/native-host.cmd`: chạy đúng Node hiện tại và đúng `bridge/native-host.mjs` của thư mục dự án.
+- `.state/native-host.json`: manifest của host `com.bachkhmt.colab_codex_sidebar`, chứa danh sách ID tiện ích được phép gọi.
+
+Bộ cài dò ID từ metadata đường dẫn của tiện ích trong hồ sơ Chrome/Chromium. Không xuất nội dung hồ sơ hoặc đăng nhập. Có thể dùng `--extension-id <ID>`; sidebar có nút chép lệnh cài chứa đúng ID. Đăng ký nằm dưới `HKCU\Software\Google\Chrome\NativeMessagingHosts`, không cần Administrator, không dùng Windows Startup hay Scheduled Tasks. [Cơ chế của Chrome](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging)
+
+`Uninstall Bridge Autostart.cmd` hoặc `npm.cmd run uninstall:autostart` chỉ gỡ đăng ký nếu nó vẫn trỏ tới thư mục dự án này; không gỡ đăng ký của bản cài đã chuyển sang thư mục khác. Không xóa `.state`, lịch sử, khóa ghép cặp hoặc phiên đăng nhập Codex. Không dừng tiến trình bridge đang chạy. Sau khi gỡ, vẫn có thể chạy bridge thủ công.
+
+Nếu di chuyển thư mục dự án, cài Node ở chỗ mới hoặc ID extension đổi, cài lại. Mỗi tài khoản Windows/máy của teammate cần bộ cài riêng. Tài khoản Google chứa notebook không đổi tài khoản Codex được sử dụng trên máy đó.
+
+## Giới hạn quyền và dữ liệu
+
+- Chỉ nhận đúng origin `chrome-extension://<ID>/` đã đăng ký; không dùng wildcard và không có API chuyển tiếp từ web page/content script.
+- Giao thức native chỉ chấp nhận một trường `action` với `start`, `status` hoặc `stop`. Từ chối trường bổ sung như `command`, `path`, `args` hoặc môi trường thực thi. Không nhận lệnh từ chat để chạy shell.
+- Bridge con dùng đường dẫn cố định, spawn không qua shell, `windowsHide: true`; không nâng quyền. Host native vẫn là mã chạy với quyền tài khoản Windows hiện tại, nên cần bảo vệ thư mục mã nguồn và các file cài trên máy.
+- Kết nối control xác thực pairing key trước khi lấy trạng thái hoặc dừng. Một HTTP health response không đủ để coi listener trên cổng là đúng bridge. Sai khóa/bản cài không dẫn đến tự mở thêm tiến trình.
+- Dữ liệu native giới hạn 64 KiB; phản hồi không chứa pairing key, API key hoặc token đăng nhập. Log bridge nằm trong `.state/bridge.log`; lúc mở bridge mới, log cũ lớn hơn 1 MiB được xoay vòng, giữ một bản `.previous`. Bộ khởi động không ghi pairing key vào log.
+- Thêm quyền `nativeMessaging` cho extension. Đây là cơ chế mở chương trình cục bộ đã đăng ký, không thay thế các giới hạn đọc/sửa/chạy cell và quyền notebook hiện có.
+
+## Kiểm thử
+
+```powershell
+npm.cmd test
+npm.cmd run test:autostart
+npm.cmd run test:ui
+npm.cmd run package
+```
+
+Unit/browser/server integration bao phủ frame native phân mảnh/hỏng/quá lớn, allowlist origin và action, khóa đồng thời/chủ cũ đã chết, khởi động trùng, khởi động lại ngay sau dừng, xác thực sai khóa/bản cài, từ chối dừng khi notebook khác chuẩn bị lượt, tự dừng/giữ phiên đang chạy, công tắc được lưu và đồng bộ, dừng không tự bật lại, thiếu bộ khởi động và giữ đường chạy thủ công.
+
+Smoke trên Windows dùng Chromium và extension thật, gọi host native đã đăng ký trong HKCU để mở bridge ngầm. Kiểm tra Chrome mở lên chưa chạy bridge; mở sidebar mới chạy; hai sidebar dùng cùng instance; Dừng tác động toàn bộ; mở lại vẫn dừng; Khởi động chủ động vẫn hoạt động khi công tắc tắt. Smoke này không bind notebook hoặc gửi lượt model.
+
+Kết quả trên máy Windows ngày 04/11/2026: **79 test đạt, không bỏ qua test**; smoke tự khởi động thật và smoke tiện ích + Codex thật với notebook giả lập đều đạt. Bản ZIP đã kiểm tra chứa đủ bộ cài/gỡ và module mới, không chứa `.state/` hoặc `extension/local-config.js`.
+
+Giao diện kiểm tra ở 320/390/600 px, sáng/tối, ảnh nằm trong `test-results/sidebar-autostart-*.png`. Hướng app `framed-sheet`, seed `1027715815`, giữ palette emerald và typography hiện tại; chỉ thêm một hàng công tắc cùng các hành động trong Thiết lập, không đổi bố cục chat. Câu hỏi chính của khu vực này: bridge đang dùng có thể khởi động/dừng theo ý người dùng hay không. Không dùng số liệu giả hoặc đổi màu code.
+
+Inspector trên snapshot DOM thật không có lỗi đo được. Một cảnh báo về tỷ lệ chữ dưới 13 px được giữ có chủ đích: phần mô tả phụ, trạng thái và trợ giúp dùng 12 px đồng bộ với sidebar hiện tại; nhãn điều khiển dùng 13 px, nội dung chat 14 px. Ở sidebar hẹp, Khởi động và Kết nối lại hiển thị theo trạng thái để tránh lặp hành động và xuống hàng không cần thiết.

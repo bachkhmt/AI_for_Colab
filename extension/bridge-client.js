@@ -17,7 +17,10 @@ export class BridgeClient extends EventTarget {
     socket.addEventListener('close', event => {
       if (this.socket !== socket) return;
       this.connected = false;
-      for (const pending of this.pending.values()) { clearTimeout(pending.timer); pending.reject(new Error('Bridge đã ngắt kết nối.')); }
+      for (const pending of this.pending.values()) {
+        clearTimeout(pending.timer);
+        pending.reject(Object.assign(new Error(event.code === 1008 ? 'Pairing key không hợp lệ. Chạy setup và tải lại tiện ích.' : 'Bridge đã ngắt kết nối.'), { code: event.code }));
+      }
       this.pending.clear();
       this.emit('disconnected', { reason: event.reason, code: event.code });
     });
@@ -28,6 +31,8 @@ export class BridgeClient extends EventTarget {
     });
     const capabilities = await this.request('auth', { token: this.token, capabilities: { workDelta: true } }, 5000);
     this.supportsAttachments = capabilities?.attachments === true;
+    this.supportsControl = capabilities?.bridgeControl === true;
+    this.managed = capabilities?.managed === true;
     this.connected = true;
   }
   request(method, params = {}, timeout = 150_000) {

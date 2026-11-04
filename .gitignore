@@ -3,4 +3,5 @@ node_modules/
 extension/local-config.js
 dist/
 test-results/
+.taste-skill/
 __pycache__/

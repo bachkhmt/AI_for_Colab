@@ -14,15 +14,36 @@ const messages = count => Array.from({ length: count }, (_, index) => ({
   id: String(index), role: index % 2 ? 'assistant' : 'user', text: 'Message ' + index,
 }));
 
-async function panel(t, history = messages(2)) {
+async function panel(t, history = messages(2), { offline = false, autoStart = true, paused = false, nativeError } = {}) {
   const page = await browser.newPage({ viewport: { width: 390, height: 820 } });
   page.setDefaultTimeout(3000);
   t.after(() => page.close());
   const errors = [];
   page.on('pageerror', error => errors.push(error.message));
   t.after(() => assert.deepEqual(errors, []));
-  await page.addInitScript(url => {
+  let available = !offline;
+  const nativeRequests = [];
+  await page.exposeFunction('nativeBridgeStart', async (host, request) => {
+    nativeRequests.push({ host, request });
+    if (nativeError) throw new Error(nativeError);
+    available = true; return { ok: true, running: true };
+  });
+  await page.addInitScript(({ url, autoStart, paused }) => {
     window.activeNotebook = url;
+    window.localPreferences = { autoStartBridge: autoStart };
+    window.sessionPreferences = { bridgeStopped: paused };
+    const storageListeners = new Set();
+    const area = (name, data) => ({
+      get: async () => ({ ...data }),
+      set: async update => {
+        const changes = {};
+        for (const [key, value] of Object.entries(update)) { changes[key] = { oldValue: data[key], newValue: value }; data[key] = value; }
+        for (const listener of storageListeners) listener(changes, name);
+      },
+    });
+    window.chrome.storage = { local: area('local', window.localPreferences), session: area('session', window.sessionPreferences),
+      onChanged: { addListener: callback => storageListeners.add(callback), removeListener: callback => storageListeners.delete(callback) } };
+    window.chrome.runtime = { id: 'a'.repeat(32), sendNativeMessage: (host, request) => window.nativeBridgeStart(host, request) };
     const listeners = [];
     const event = { addListener() {} };
     window.chrome.tabs = {
@@ -38,7 +59,7 @@ async function panel(t, history = messages(2)) {
       window.timeoutBudgets.push(milliseconds);
       return originalTimeout(callback, milliseconds, ...args);
     };
-  }, alpha);
+  }, { url: alpha, autoStart, paused });
   await page.route('http://sidebar.test/**', async route => {
     const filename = new URL(route.request().url()).pathname.slice(1);
     const contentType = { css: 'text/css', js: 'text/javascript', html: 'text/html' }[filename.split('.').at(-1)];
@@ -59,6 +80,7 @@ async function panel(t, history = messages(2)) {
     ws.onMessage(async raw => {
       const { id, method, params } = JSON.parse(raw);
       requests.push({ method, params });
+      if (!available) { ws.close({ code: 1013, reason: 'Not running' }); return; }
       if (method === 'bind') boundKey = params.url;
       const state = states.get(boundKey);
       if (handlers.has(method)) {
@@ -67,7 +89,7 @@ async function panel(t, history = messages(2)) {
         return;
       }
       let result = {
-        auth: { attachments: true }, account: { loggedIn: true },
+        auth: { attachments: true, bridgeControl: true, managed: true }, account: { loggedIn: true },
         bind: state, models: [{ model: 'model', displayName: 'Test model' }], connect: {}, send: {},
       }[method];
       if (method === 'status') { const { messages, hasMore, ...status } = state; result = status; }
@@ -75,12 +97,19 @@ async function panel(t, history = messages(2)) {
         const end = history.findIndex(message => message.id === params.before);
         result = { key: boundKey, threadId: state.threadId, messages: history.slice(Math.max(0, end - 50), end), hasMore: end > 50 };
       }
+      if (method === 'bridge/stop') {
+        available = false;
+        ws.send(JSON.stringify({ id, result: { stopped: true } }));
+        ws.send(JSON.stringify({ event: { type: 'bridge/stopping', reason: 'user' } }));
+        ws.close({ code: 1001, reason: 'Bridge stopped' }); return;
+      }
       ws.send(JSON.stringify({ id, result }));
     });
   });
   await page.goto('http://sidebar.test/sidepanel.html');
-  await page.waitForFunction(() => document.querySelector('#account-status').textContent === 'ChatGPT');
-  return { page, requests, handlers, states, emit: event => socket.send(JSON.stringify({ event: { key: alpha, ...event } })) };
+  if (offline && (!autoStart || paused || nativeError)) await page.waitForFunction(() => document.querySelector('#bridge-status').textContent === 'Offline' && !document.querySelector('#start-bridge').disabled);
+  else await page.waitForFunction(() => document.querySelector('#account-status').textContent === 'ChatGPT');
+  return { page, requests, handlers, states, nativeRequests, emit: event => socket.send(JSON.stringify({ event: { key: alpha, ...event } })) };
 }
 
 test('unchanged state and compact status preserve message DOM and text selection', async t => {
@@ -391,7 +420,7 @@ test('chat remains usable in light/dark narrow panels and native editor undo wor
     { id: 'assistant', role: 'assistant', text: 'Đã chuẩn bị code phân tích:\n\n' + fence + 'python\nimport pandas as pd\ndata = pd.read_csv("data.csv")\nprint(data.describe())\n' + fence },
   ]);
   const prompt = page.locator('#prompt');
-  await prompt.pressSequentially('native undo');
+  await prompt.focus(); await page.keyboard.insertText('native undo');
   await prompt.press('Control+Z'); assert.equal(await prompt.inputValue(), '');
   await prompt.press('Control+Y'); assert.equal(await prompt.inputValue(), 'native undo');
   await mkdir(new URL('../test-results/', import.meta.url), { recursive: true });
@@ -402,4 +431,50 @@ test('chat remains usable in light/dark narrow panels and native editor undo wor
     assert.equal(await page.locator('#send').isEnabled(), true);
     await page.screenshot({ path: fileURLToPath(new URL(`../test-results/sidebar-performance-${width}-${colorScheme}.png`, import.meta.url)) });
   }
+});
+
+test('opening an offline sidebar starts the bridge once; explicit stop does not restart it', async t => {
+  const { page, nativeRequests, requests } = await panel(t, [], { offline: true });
+  assert.equal(nativeRequests.length, 1);
+  assert.deepEqual(nativeRequests[0].request, { action: 'start' });
+  await page.locator('#settings-toggle').click();
+  assert.equal(await page.locator('#auto-start-bridge').isChecked(), true);
+  await page.locator('#stop-bridge').click();
+  await page.waitForFunction(() => document.querySelector('#bridge-status').textContent === 'Offline' && !document.querySelector('#start-bridge').disabled);
+  assert.equal(await page.evaluate(() => window.sessionPreferences.bridgeStopped), true);
+  assert.equal(await page.locator('#auto-start-bridge').isChecked(), true);
+  await page.evaluate(() => window.pollStatus());
+  assert.equal(nativeRequests.length, 1);
+  assert.equal(requests.filter(item => item.method === 'bridge/stop').length, 1);
+  await page.locator('#start-bridge').click();
+  await page.waitForFunction(() => document.querySelector('#bridge-status').textContent === 'Local');
+  assert.equal(nativeRequests.length, 2);
+  assert.equal(await page.evaluate(() => window.sessionPreferences.bridgeStopped), false);
+});
+
+test('disabled or paused autostart never launches on opening; explicit Start still works', async t => {
+  const { page, nativeRequests } = await panel(t, [], { offline: true, autoStart: false });
+  assert.equal(nativeRequests.length, 0);
+  await page.locator('#settings-toggle').click();
+  assert.equal(await page.locator('#auto-start-bridge').isChecked(), false);
+  await page.locator('#start-bridge').click();
+  await page.waitForFunction(() => document.querySelector('#bridge-status').textContent === 'Local');
+  assert.equal(nativeRequests.length, 1);
+  assert.equal(await page.evaluate(() => window.localPreferences.autoStartBridge), false);
+  const paused = await panel(t, [], { offline: true, paused: true });
+  assert.equal(paused.nativeRequests.length, 0);
+  assert.equal(paused.requests.length, 0);
+});
+
+test('missing native helper shows installation guidance and rejected Stop restores the connection', async t => {
+  const missing = await panel(t, [], { offline: true, nativeError: 'Specified native messaging host not found.' });
+  await missing.page.waitForFunction(() => document.querySelector('#error-text').textContent.includes('Install Bridge Autostart.cmd'));
+  assert.equal(missing.nativeRequests.length, 1);
+  const { page, handlers } = await panel(t, []);
+  handlers.set('bridge/stop', () => ({ error: { message: 'Có phiên khác đang xử lý.' } }));
+  await page.locator('#settings-toggle').click(); await page.locator('#stop-bridge').click();
+  await page.waitForFunction(() => document.querySelector('#error-text').textContent.includes('Có phiên khác'));
+  assert.equal(await page.evaluate(() => window.sessionPreferences.bridgeStopped), false);
+  assert.equal(await page.locator('#bridge-status').textContent(), 'Local');
+  assert.equal(await page.locator('#stop-bridge').isEnabled(), true);
 });

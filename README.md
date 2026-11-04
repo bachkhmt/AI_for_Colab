@@ -70,9 +70,30 @@ npm.cmd start
 4. Nếu Colab hiện **Connect to a local Colab MCP server**, chọn **Connect**. Nếu Chrome hỏi quyền truy cập mạng cục bộ cho Colab, chọn **Allow / Cho phép**.
 5. Khi sidebar báo **Đã kết nối**, gửi thử: “Đọc notebook này và tóm tắt các cell. Đừng sửa hoặc chạy cell nào.”
 
+### Tự chạy bridge khi mở sidebar trên Windows
+
+Chỉ cần cài một lần sau khi đã nạp tiện ích vào Chrome:
+
+1. Trong thư mục dự án, nhấp đúp **Install Bridge Autostart.cmd**. Bộ cài tự tìm đúng ID tiện ích đã nạp từ thư mục `extension`. Nếu chưa tìm thấy, mở `chrome://extensions`, chép ID của **Codex for Colab** và dán vào cửa sổ cài đặt.
+2. Vào `chrome://extensions` → **Reload / Tải lại Codex for Colab**. Nếu Chrome yêu cầu xác nhận quyền mới, xác nhận để dùng tự khởi động.
+3. Đóng cửa sổ bridge mở thủ công nếu không còn lượt chat đang chạy. Từ lần sau, mở sidebar là bridge tự chạy ngầm; không cần mở terminal.
+
+Hoặc cài bằng PowerShell trong thư mục dự án:
+
+```powershell
+npm.cmd run install:autostart
+```
+
+Nếu cần chỉ định ID: `npm.cmd run install:autostart -- --extension-id <ID trên chrome://extensions>`. Trong sidebar → **Thiết lập → Cài tự khởi động lần đầu → Chép lệnh cài đặt**, bạn có thể chép lệnh chứa đúng ID hiện tại.
+
+Bộ cài dùng Native Messaging của Chrome, đăng ký trong tài khoản Windows hiện tại, không cần Administrator và không thêm chương trình vào Windows Startup. Mỗi teammate cần cài trên máy của mình. [Tài liệu Native Messaging của Chrome](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging)
+
 ## Dùng hằng ngày
 
-- Mở [Start Codex Sidebar.cmd](Start%20Codex%20Sidebar.cmd) để chạy bridge, sau đó mở notebook và sidebar. Để dừng bridge, nhấn **Ctrl+C** trong cửa sổ đang chạy hoặc mở [Stop Codex Sidebar.cmd](Stop%20Codex%20Sidebar.cmd).
+- Nếu đã cài tự khởi động, mở sidebar để chạy bridge. Nếu chưa cài hoặc đã tắt tùy chọn này, mở [Start Codex Sidebar.cmd](Start%20Codex%20Sidebar.cmd), sau đó mở notebook và sidebar.
+- Trong **Thiết lập**, **Tự khởi động bridge** được lưu riêng trên hồ sơ Chrome này. Tắt công tắc không dừng bridge đang chạy. **Khởi động bridge** vẫn dùng được khi công tắc tắt. **Dừng bridge** dừng dịch vụ cho mọi sidebar dùng chung bridge trên máy, sau khi lưu lịch sử; bridge từ chối dừng nếu còn phiên đang xử lý.
+- Sau khi bấm **Dừng bridge**, các sidebar không tự bật lại, kể cả khi đóng/mở sidebar trong cùng phiên Chrome. Bấm **Khởi động bridge / Kết nối lại** để dùng tiếp. Khi Chrome khởi động lại, trạng thái dừng tạm kết thúc; công tắc tự khởi động vẫn được giữ nguyên.
+- Bridge tự mở sẽ dừng sau khoảng **2 phút** khi không còn sidebar kết nối, không còn lượt đang chạy/kết nối và không có dữ liệu chờ ghi. Bridge mở thủ công không áp dụng tự dừng. Có thể dùng **Ctrl+C** hoặc [Stop Codex Sidebar.cmd](Stop%20Codex%20Sidebar.cmd) để dừng bridge thủ công.
 - Bấm tên **model + effort** cạnh nút gửi để đổi model hoặc chọn mức effort bằng thanh trượt. Nút ↻ đưa effort về mặc định của model.
 - Trong luồng chat, nhóm **Đang làm việc / Đã làm việc** hiển thị các công cụ đang chạy, kết quả hoàn tất hoặc lỗi và thời gian thực hiện. Bấm tiêu đề nhóm để mở hoặc thu gọn. Các sự kiện công cụ do app-server phát ra được hiển thị theo hoạt động thực tế. [Sự kiện app-server](https://learn.chatgpt.com/docs/app-server#events)
 - Dấu **+** trong ô chat dùng để đính kèm file. Bạn cũng có thể kéo thả file hoặc dán ảnh. Tối đa **5 file, tổng 10 MB**. Hỗ trợ ảnh, PDF, DOCX, CSV, JSON, notebook và các định dạng mã nguồn thông dụng. Với ZIP, Codex nhận danh sách và trích đoạn từ một số file văn bản bên trong. File đính kèm đi vào cuộc chat Codex.
@@ -103,9 +124,13 @@ Lưu lịch sử chat trên máy và lưu nội dung notebook lên Google Drive 
 
 Trước khi cập nhật, dừng bridge bằng **Ctrl+C**. Nếu cài bằng Git, chạy `git pull --ff-only` trong thư mục dự án. Nếu dùng ZIP, tải và giải nén bản mới. Trong thư mục đã cập nhật, chạy `npm.cmd ci`, `npm.cmd run setup` và `npm.cmd start`. Sau đó vào `chrome://extensions/` và bấm **Reload / Tải lại** trên thẻ **Codex for Colab**. Nếu đã chuyển thư mục dự án, dùng **Load unpacked** để chọn thư mục `extension` mới.
 
+Nếu đã cài tự khởi động, có thể dừng qua **Thiết lập → Dừng bridge** trước khi cập nhật; sau cập nhật và Reload, bấm **Khởi động bridge**. Khi đổi vị trí thư mục dự án hoặc ID tiện ích, chạy lại **Install Bridge Autostart.cmd**. Để gỡ tính năng này, chạy **Uninstall Bridge Autostart.cmd** hoặc `npm.cmd run uninstall:autostart`. Thao tác gỡ không xóa lịch sử hay phiên đăng nhập Codex, và không dừng bridge đang chạy.
+
 | Hiện tượng | Cách xử lý |
 | --- | --- |
 | Sidebar báo **Offline** | Mở bridge, kiểm tra có dòng **Colab Codex Sidebar ready**, rồi bấm **⚙ → Kết nối lại**. |
+| Sidebar báo chưa dùng được bộ tự khởi động | Chạy **Install Bridge Autostart.cmd**, kiểm tra ID tiện ích và Reload. Có thể dùng **Start Codex Sidebar.cmd** để chạy thủ công. |
+| Sidebar báo bridge đang chạy là bản cũ | Dừng lượt chat đang chạy, dừng bridge cũ, rồi mở lại bằng bản mã nguồn mới. Nếu ID/đường dẫn đổi, cài lại tự khởi động. |
 | Sidebar báo **Chưa đăng nhập** | Chạy `codex login` và `codex login status`, sau đó khởi động lại bridge. |
 | Sidebar báo thiếu cấu hình hoặc sai khóa ghép cặp | Chạy `npm.cmd run setup` trong đúng thư mục dự án, rồi tải lại tiện ích. |
 | Có **Local** nhưng notebook chưa kết nối | Bấm **Kết nối notebook** và xem Colab có đang chờ xác nhận **Connect** không. Nếu kết nối hết thời gian, chọn **⚙ → Quyền kết nối Colab**, đặt **Local network access / Loopback network** thành **Allow** cho Colab, rồi thử lại. |
@@ -121,9 +146,12 @@ Chrome Side Panel → bridge WebSocket cục bộ tại `127.0.0.1:8766` → Cod
 - `node scripts/smoke-timeout.mjs` thử worker Python thật với một notebook giả không phản hồi và một notebook giả vẫn hoạt động; không dùng lượt Codex hay chạy cell.
 - `npm run test:ui` thử tiện ích trên Chromium. Thêm `-- --colab` để đọc notebook trống công khai trên Colab thật. Cài trình duyệt kiểm thử bằng `npx playwright install chromium`. Dừng bridge trước vì bài kiểm thử dùng cùng cổng.
 - `npm run test:colab` thử kết nối với notebook trống công khai trong hồ sơ Chromium sạch.
+- `npm run test:autostart` thử Chrome → bộ khởi động Windows → bridge ngầm, mở nhiều sidebar, công tắc, Dừng và khởi động lại. Cần đã cài tự khởi động và bridge đang dừng; không gửi lượt Codex hay sửa notebook.
 - `npm run bench:sidebar -- optimized` đo dữ liệu nhật ký truyền qua bridge, tái sử dụng DOM và số lần tô màu code.
 - `npm run bench:storage` thử 20 notebook × 300 tin nhắn qua 2.020 lần mở; đo RAM, giới hạn cache và lượng ghi khi lưu một notebook.
 - `npm run bench:attachments -- baseline` đo trích xuất PDF trên luồng chính; thay `baseline` bằng `optimized` để đo worker. Không gọi model hoặc dùng file người dùng.
 - `npm run package` tạo bản ZIP tại `dist/colab-codex-sidebar.zip`.
 
 Xem [báo cáo hiệu năng](docs/performance.md) để biết bộ dữ liệu, kết quả và giới hạn phép đo.
+
+Xem [thiết kế và kiểm thử tự khởi động](docs/autostart.md) để biết phạm vi quyền, vòng đời bridge và cách xử lý lỗi.

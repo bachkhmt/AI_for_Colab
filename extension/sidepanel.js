@@ -4,11 +4,13 @@ import { acceptedExtensions, attachmentKind, MAX_FILES, MAX_FILE_BYTES } from '.
 import { CONNECTION_REQUEST_TIMEOUT_MS } from './connection-policy.js';
 import { renderWorkLog } from './work-log.js';
 import { applyWorkDelta } from './work-delta.js';
+import { BridgeLauncher } from './bridge-launcher.js';
 
 const $ = id => document.getElementById(id);
 let client, session, notebook, bindSequence = 0, reconnectTimer, connecting = false;
 let attachments = [];
 let sending = false;
+let bridgeOperation = null;
 let models = [];
 let pendingModel;
 let pendingEffort;
@@ -20,6 +22,14 @@ const pendingRenders = new Set();
 const workRefreshes = new Map();
 let renderFrame, polling = false, sessionVersion = 0;
 const config = window.COLAB_CODEX_CONFIG;
+const launcher = new BridgeLauncher({ onChange: () => {
+  $('auto-start-bridge').checked = launcher.enabled;
+  if (launcher.paused) {
+    clearTimeout(reconnectTimer);
+    if (!client?.connected) activity('Bridge đã dừng · Bấm Khởi động bridge để dùng tiếp');
+  }
+  updateControls();
+} });
 
 function identity(url) {
   try { const value = new URL(url); return value.origin === 'https://colab.research.google.com' && /^\/(drive|github|gist|notebooks)\/.+/.test(value.pathname) ? value.origin + value.pathname : null; } catch { return null; }
@@ -168,7 +178,7 @@ function bridgeStatus(online) {
   updateControls();
 }
 function updateControls() {
-  const ready = client?.connected && notebook && session?.key === notebook.key;
+  const ready = client?.connected && !launcher.paused && !bridgeOperation && notebook && session?.key === notebook.key;
   $('send').disabled = !ready || sending || session?.busy || (!$('prompt').value.trim() && !attachments.length);
   $('send').hidden = !!session?.busy;
   $('stop').hidden = !session?.busy;
@@ -177,6 +187,15 @@ function updateControls() {
   $('attach').disabled = sending;
   $('allow-execution').disabled = !ready;
   $('activity').classList.toggle('busy', !!session?.busy || connecting);
+  $('start-bridge').disabled = Boolean(client?.connected || bridgeOperation);
+  $('start-bridge').hidden = Boolean(client?.connected);
+  $('reconnect').hidden = !client?.connected;
+  $('stop-bridge').disabled = !client?.connected || !client.supportsControl || Boolean(bridgeOperation || session?.busy || connecting || sending);
+  $('reconnect').disabled = Boolean(bridgeOperation);
+  $('start-bridge').textContent = bridgeOperation === 'starting' ? 'Đang khởi động…' : 'Khởi động bridge';
+  $('stop-bridge').textContent = bridgeOperation === 'stopping' ? 'Đang dừng…' : 'Dừng bridge';
+  $('stop-bridge').title = client?.connected && !client.supportsControl ? 'Khởi động lại bridge bằng bản mới để dùng nút này'
+    : session?.busy || connecting || sending ? 'Chờ tác vụ hiện tại hoàn tất trước khi dừng bridge' : 'Dừng bridge cho mọi sidebar trên máy này';
 }
 
 function fileChip(file) {
@@ -372,20 +391,32 @@ async function openColabConnection(event) {
   activity('Chấp nhận yêu cầu kết nối MCP trong Colab nếu xuất hiện…');
 }
 
-async function connectBridge() {
+async function connectBridge({ autoStart = false, manual = false } = {}) {
   clearTimeout(reconnectTimer);
+  if (manual) await launcher.setPaused(false);
+  if (launcher.paused) { bridgeStatus(false); activity('Bridge đã dừng · Bấm Khởi động bridge để dùng tiếp'); return; }
   workRefreshes.clear();
   client?.close();
   if (!config?.token) { error('Chưa thiết lập bridge. Chạy npm run setup trong thư mục dự án rồi tải lại extension.'); bridgeStatus(false); return; }
   const current = new BridgeClient(config); client = current;
+  let initializing = true;
   current.addEventListener('disconnected', event => {
     if (client !== current) return;
     bridgeStatus(false);
-    activity(event.detail.code === 1008 ? 'Pairing key không hợp lệ. Chạy setup và tải lại extension.' : 'Bridge chưa chạy · Mở Start Codex Sidebar.cmd');
-    if (event.detail.code !== 1008) reconnectTimer = setTimeout(connectBridge, 5000);
+    if (launcher.paused || bridgeOperation === 'stopping') { activity('Bridge đã dừng · Bấm Khởi động bridge để dùng tiếp'); return; }
+    if (initializing) return;
+    activity(event.detail.code === 1008 ? 'Pairing key không hợp lệ. Chạy setup và tải lại extension.' : 'Bridge chưa chạy · Mở Thiết lập để khởi động');
+    if (event.detail.code !== 1008) reconnectTimer = setTimeout(() => connectBridge(), 5000);
   });
   current.addEventListener('event', async ({ detail: event }) => {
-    if (client !== current || event.key !== notebook?.key) return;
+    if (client !== current) return;
+    if (event.type === 'bridge/stopping') {
+      if (event.reason === 'user') await launcher.setPaused(true);
+      clearTimeout(reconnectTimer); current.close(); bridgeStatus(false);
+      activity(event.reason === 'idle' ? 'Bridge đã dừng khi không sử dụng' : 'Bridge đã dừng · Bấm Khởi động bridge để dùng tiếp');
+      return;
+    }
+    if (event.key !== notebook?.key) return;
     if (event.type === 'state') renderSession(event.session);
     else if (event.type === 'work') {
       if (!session || event.message?.role !== 'activity' || (event.threadId && event.threadId !== session.threadId)) return;
@@ -411,12 +442,27 @@ async function connectBridge() {
     else if (event.type === 'colab/open') { try { await openColabConnection(event); } catch (err) { error(err.message); } }
   });
   try {
-    await current.connect();
-    if (client !== current) return;
+    bridgeOperation = 'starting'; updateControls();
+    try { await current.connect(); }
+    catch (firstError) {
+      if (client !== current || launcher.paused || firstError.code === 1008) throw firstError;
+      if (!manual && (!autoStart || !launcher.enabled)) throw firstError;
+      activity('Đang khởi động bridge trên máy bạn…');
+      const result = await launcher.start({ manual });
+      if (result.skipped || client !== current || launcher.paused) return;
+      await current.connect();
+    }
+    initializing = false;
+    if (client !== current || launcher.paused) { current.close(); return; }
+    bridgeOperation = null;
     bridgeStatus(true); $('error').hidden = true;
+    activity('Sẵn sàng');
+    $('bridge-help').textContent = !current.supportsControl ? 'Bridge đang dùng bản cũ. Dừng bridge trong cửa sổ đã mở rồi khởi động lại bằng bản mới.'
+      : current.managed ? 'Bridge tự mở sẽ dừng sau 2 phút khi không còn sidebar và tác vụ. Chat được lưu trên máy này.'
+        : 'Bridge đang chạy thủ công. Chat được lưu trên máy này, riêng cho từng notebook.';
     await bindActiveTab();
     const results = await Promise.allSettled([current.request('account'), current.request('models')]);
-    if (client !== current) return;
+    if (client !== current || launcher.paused) return;
     const [accountResult, modelsResult] = results;
     if (accountResult.status === 'fulfilled') {
       const account = accountResult.value;
@@ -435,9 +481,12 @@ async function connectBridge() {
     }
   } catch (err) {
     if (client !== current) return;
-    bridgeStatus(false); activity(err.message);
-    reconnectTimer = setTimeout(connectBridge, 5000);
-  }
+    bridgeStatus(false);
+    if (launcher.paused) { activity('Bridge đã dừng · Bấm Khởi động bridge để dùng tiếp'); return; }
+    activity(err.message);
+    if ((autoStart && launcher.enabled) || manual) error(err.message);
+    if (err.code !== 1008) reconnectTimer = setTimeout(() => connectBridge(), 5000);
+  } finally { if (client === current) { bridgeOperation = null; updateControls(); } }
 }
 
 $('chat-form').addEventListener('submit', async event => {
@@ -575,7 +624,33 @@ $('settings-toggle').addEventListener('click', () => {
   settings.hidden = !settings.hidden;
   $('settings-toggle').setAttribute('aria-expanded', String(!settings.hidden));
 });
-$('reconnect').addEventListener('click', connectBridge);
+$('reconnect').addEventListener('click', () => connectBridge({ manual: true }));
+$('start-bridge').addEventListener('click', () => connectBridge({ manual: true }));
+$('auto-start-bridge').addEventListener('change', async event => {
+  try { await launcher.setEnabled(event.target.checked); }
+  catch (err) { event.target.checked = launcher.enabled; error(err.message); }
+});
+$('stop-bridge').addEventListener('click', async () => {
+  const connection = client;
+  if (!connection?.connected || !connection.supportsControl || bridgeOperation) return;
+  const previousPause = launcher.paused;
+  bridgeOperation = 'stopping'; clearTimeout(reconnectTimer); updateControls();
+  try {
+    await launcher.setPaused(true);
+    await connection.request('bridge/stop', {}, 10000);
+    connection.close(); bridgeStatus(false);
+    activity('Bridge đã dừng · Bấm Khởi động bridge để dùng tiếp');
+  } catch (err) { await launcher.setPaused(previousPause); error(err.message); }
+  finally { bridgeOperation = null; updateControls(); }
+});
+$('copy-install').addEventListener('click', async () => {
+  try {
+    const id = chrome.runtime.id;
+    if (!/^[a-p]{32}$/.test(id || '')) throw new Error('Mở sidebar từ tiện ích đã cài trong Chrome để chép lệnh.');
+    await navigator.clipboard.writeText('npm.cmd run install:autostart -- --extension-id ' + id);
+    $('copy-install').textContent = 'Đã chép lệnh';
+  } catch (err) { error(err.message); }
+});
 $('colab-permissions').addEventListener('click', () => chrome.tabs.create({ url: 'chrome://settings/content/siteDetails?site=https%3A%2F%2Fcolab.research.google.com' }));
 $('dismiss-error').addEventListener('click', () => { $('error').hidden = true; });
 for (const button of document.querySelectorAll('[data-prompt]')) {
@@ -605,4 +680,4 @@ setInterval(async () => {
   } catch { /* Next status or reconnect will recover. */ }
   finally { polling = false; }
 }, 15_000);
-connectBridge();
+launcher.load().then(() => connectBridge({ autoStart: true })).catch(err => error(err.message));

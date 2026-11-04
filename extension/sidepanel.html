@@ -23,10 +23,23 @@
   </header>
   <section id="settings" class="settings" hidden>
     <strong>Kết nối trên máy bạn</strong>
-    <p>Chạy <code>Start Codex Sidebar.cmd</code> trong thư mục dự án. Bridge dùng phiên đăng nhập Codex hiện có.</p>
-    <button id="reconnect" class="secondary">Kết nối lại</button>
+    <label class="bridge-preference execution-control">
+      <span class="bridge-preference-text"><span>Tự khởi động bridge</span><small>Khi mở sidebar trên máy này</small></span>
+      <input id="auto-start-bridge" type="checkbox" role="switch" checked>
+      <span class="toggle-track" aria-hidden="true"></span>
+    </label>
+    <div class="bridge-actions">
+      <button id="start-bridge" class="secondary">Khởi động bridge</button>
+      <button id="reconnect" class="secondary">Kết nối lại</button>
+      <button id="stop-bridge" class="secondary" disabled>Dừng bridge</button>
+    </div>
+    <p id="bridge-help" role="status">Bridge dùng phiên đăng nhập Codex trên máy này. Khi không còn sidebar và tác vụ, bridge tự mở sẽ dừng sau 2 phút.</p>
+    <details class="bridge-install">
+      <summary>Cài tự khởi động lần đầu</summary>
+      <p>Chạy <code>Install Bridge Autostart.cmd</code> trong thư mục dự án, rồi tải lại tiện ích. Hoặc chép lệnh để chạy trong PowerShell tại thư mục đó.</p>
+      <button id="copy-install" class="secondary">Chép lệnh cài đặt</button>
+    </details>
     <button id="colab-permissions" class="secondary">Quyền kết nối Colab</button>
-    <p>Chat được lưu trên máy này, riêng cho từng notebook.</p>
   </section>
   <div class="chat-sheet">
     <div id="error" class="error-banner" role="alert" hidden><span id="error-text"></span><button id="dismiss-error" aria-label="Đóng thông báo">×</button></div>
