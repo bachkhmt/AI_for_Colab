@@ -7,6 +7,7 @@ import { JsonProcess } from './protocol.mjs';
 import { attachmentInput, decodeAttachments } from './attachments.mjs';
 import { colabConnectionUrl, notebookIdentity, notebookInstructions, dynamicTools, requiresExecution } from './policy.mjs';
 import { CONNECTION_TIMEOUT_MS } from '../extension/connection-policy.js';
+import { describeTool, describeItem, startWork, finishWork, finishTurnWork } from './activity.mjs';
 
 export const COLAB_PACKAGE = 'git+https://github.com/googlecolab/colab-mcp@b9ab3899e0f1fa493390b1fd6d54aa2e464ecdf1';
 const RECONNECT_MESSAGE = 'Kết nối notebook đã ngắt hoặc hết thời gian chờ. Bấm "Kết nối notebook" trong sidebar. Không tự thử lại công cụ. Nếu vừa sửa hoặc chạy cell, thao tác có thể đã hoàn tất; hãy kiểm tra trạng thái trước khi lặp lại.';
@@ -138,6 +139,8 @@ export class SidebarService extends EventEmitter {
     codex.on('exit', () => {
       for (const session of this.sessions.values()) {
         session.resumed = false;
+        const work = finishTurnWork(session, 'interrupted');
+        if (work) this.push(session, 'work', { message: work });
         if (session.busy) { session.busy = false; session.turnId = null; this.push(session, 'error', { message: 'Codex đã ngắt kết nối. Gửi lại tin nhắn để kết nối lại.' }); }
         this.publish(session);
       }
@@ -150,6 +153,15 @@ export class SidebarService extends EventEmitter {
       const stored = JSON.parse(await readFile(path.join(this.stateDir, 'sessions.json'), 'utf8'));
       for (const entry of stored) {
         const key = notebookIdentity(entry.key);
+        for (const message of entry.messages) {
+          if (message.role === 'activity' && message.status === 'running') {
+            message.status = 'interrupted';
+            message.revision = (message.revision || 0) + 1;
+            for (const activity of message.entries || []) {
+              if (activity.status === 'running') activity.status = 'interrupted';
+            }
+          }
+        }
         this.sessions.set(key, { ...entry, key, messages: entry.messages.slice(-HISTORY_LIMIT), allowExecution: false, connected: false, busy: false, resumed: false, turnId: null });
       }
     } catch (error) { if (error.code !== 'ENOENT') throw error; }
@@ -204,7 +216,7 @@ export class SidebarService extends EventEmitter {
       ...(includeMessages ? this.history(session) : {}) };
   }
   push(session, type, data = {}) {
-    if (type === 'delta' || (type === 'state' && data.session.messages)) this.dirty = true;
+    if (type === 'delta' || type === 'work' || (type === 'state' && data.session.messages)) this.dirty = true;
     this.emit('event', { key: session.key, type, ...data });
   }
   publish(session, { includeMessages = false } = {}) {
@@ -411,6 +423,7 @@ export class SidebarService extends EventEmitter {
   async reset(session) {
     if (session.busy) throw new Error('Dừng lượt trả lời trước khi tạo chat mới.');
     session.threadId = null; session.resumed = false; session.messages = []; session.allowExecution = false;
+    session.workGroupId = null; session.turnStartedAt = null;
     this.publish(session, { includeMessages: true }); await this.save(); return this.snapshot(session);
   }
 
@@ -419,7 +432,13 @@ export class SidebarService extends EventEmitter {
     const session = [...this.sessions.values()].find(item => item.threadId === params.threadId);
     if (id !== undefined && method) {
       if (method === 'item/tool/call' && session) {
+        if (params.turnId && session.turnId && params.turnId !== session.turnId) {
+          this.codex.rpc.reply(id, { success: false, contentItems: [{ type: 'inputText', text: 'Lượt làm việc này đã kết thúc.' }] });
+          return;
+        }
         const started = performance.now();
+        const activityId = 'request:' + id;
+        this.push(session, 'work', { message: startWork(session, activityId, describeTool(params.tool, params.arguments)) });
         let activeWorker;
         const toolName = params.tool === 'colab_list_tools' ? 'Danh sách công cụ' : 'Công cụ notebook';
         try {
@@ -454,6 +473,9 @@ export class SidebarService extends EventEmitter {
             ? { type: 'inputImage', imageUrl: `data:${item.mimeType};base64,${item.data}` }
             : { type: 'inputText', text: item.text || JSON.stringify(item) }) || [{ type: 'inputText', text: JSON.stringify(result) }];
           this.codex.rpc.reply(id, { success: !result.isError, contentItems });
+          const work = finishWork(session, activityId, result.isError ? 'failed' : 'completed',
+            result.isError ? 'Công cụ báo lỗi. Xem câu trả lời của Codex để biết chi tiết.' : null, performance.now() - started);
+          if (work) this.push(session, 'work', { message: work });
           this.push(session, 'activity', { message: `${toolName} · ${((performance.now() - started) / 1000).toFixed(1)} giây${result.isError ? ' · có lỗi' : ''}` });
           this.publish(session);
         } catch (error) {
@@ -462,6 +484,8 @@ export class SidebarService extends EventEmitter {
             if (isColabTimeout(error)) this.disconnectWorker(session, activeWorker);
           }
           this.codex.rpc.reply(id, { success: false, contentItems: [{ type: 'inputText', text: error.message }] });
+          const work = finishWork(session, activityId, 'failed', error.message, performance.now() - started);
+          if (work) this.push(session, 'work', { message: work });
           this.push(session, 'activity', { message: `${toolName} · ${((performance.now() - started) / 1000).toFixed(1)} giây · có lỗi` });
         }
       } else if (method === 'item/commandExecution/requestApproval' || method === 'item/fileChange/requestApproval') {
@@ -477,7 +501,24 @@ export class SidebarService extends EventEmitter {
       return;
     }
     if (!session) return;
-    if (method === 'turn/started') { session.busy = true; session.turnId = params.turn.id; this.publish(session); }
+    if (method === 'turn/started') {
+      session.busy = true; session.turnId = params.turn.id; session.turnStartedAt = Date.now(); session.workGroupId = null;
+      this.publish(session);
+    }
+    else if ((method === 'item/started' || method === 'item/completed') && describeItem(params.item)) {
+      if (params.turnId && session.turnId && params.turnId !== session.turnId) return;
+      if (!session.busy) return;
+      const entryId = 'item:' + params.item.id;
+      const group = startWork(session, entryId, describeItem(params.item));
+      if (method === 'item/completed') {
+        const declined = params.item.status === 'declined';
+        const failed = declined || params.item.success === false || params.item.status === 'failed' ||
+          (params.item.exitCode != null && params.item.exitCode !== 0) || Boolean(params.item.error);
+        const status = ['interrupted', 'cancelled'].includes(params.item.status) ? 'interrupted' : failed ? 'failed' : 'completed';
+        finishWork(session, entryId, status, declined ? 'Hoạt động bị từ chối.' : failed ? 'Hoạt động báo lỗi.' : null, params.item.durationMs);
+      }
+      this.push(session, 'work', { message: group });
+    }
     else if (method === 'item/agentMessage/delta') {
       let item = session.messages.find(item => item.id === params.itemId);
       if (!item) { item = { id: params.itemId, role: 'assistant', text: '' }; session.messages.push(item); }
@@ -490,6 +531,10 @@ export class SidebarService extends EventEmitter {
       else if (params.item.text) item.text = params.item.text;
       this.publish(session, { includeMessages: true });
     } else if (method === 'turn/completed') {
+      if (params.turn.id && session.turnId && params.turn.id !== session.turnId) return;
+      const work = finishTurnWork(session, params.turn.status === 'completed' ? 'completed' :
+        params.turn.status === 'failed' ? 'failed' : 'interrupted');
+      if (work) this.push(session, 'work', { message: work });
       session.busy = false; session.turnId = null;
       if (params.turn.status === 'failed') this.push(session, 'error', { message: params.turn.error?.message || 'Lượt trả lời thất bại.' });
       this.push(session, 'activity', { message: params.turn.status === 'interrupted' ? 'Đã dừng' : 'Sẵn sàng' });

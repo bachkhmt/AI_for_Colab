@@ -74,6 +74,7 @@ npm.cmd start
 
 - Mở [Start Codex Sidebar.cmd](Start%20Codex%20Sidebar.cmd) để chạy bridge, sau đó mở notebook và sidebar. Để dừng bridge, nhấn **Ctrl+C** trong cửa sổ đang chạy hoặc mở [Stop Codex Sidebar.cmd](Stop%20Codex%20Sidebar.cmd).
 - Bấm tên **model + effort** cạnh nút gửi để đổi model hoặc chọn mức effort bằng thanh trượt. Nút ↻ đưa effort về mặc định của model.
+- Trong luồng chat, nhóm **Đang làm việc / Đã làm việc** hiển thị các công cụ đang chạy, kết quả hoàn tất hoặc lỗi và thời gian thực hiện. Bấm tiêu đề nhóm để mở hoặc thu gọn. Các sự kiện công cụ do app-server phát ra được hiển thị theo hoạt động thực tế. [Sự kiện app-server](https://learn.chatgpt.com/docs/app-server#events)
 - Dấu **+** trong ô chat dùng để đính kèm file. Bạn cũng có thể kéo thả file hoặc dán ảnh. Tối đa **5 file, tổng 10 MB**. Hỗ trợ ảnh, PDF, DOCX, CSV, JSON, notebook và các định dạng mã nguồn thông dụng. Với ZIP, Codex nhận danh sách và trích đoạn từ một số file văn bản bên trong. File đính kèm đi vào cuộc chat Codex.
 - **Cho phép chạy cell** mặc định tắt. Tùy chọn này kiểm soát việc chạy code. Nếu chỉ muốn đọc, hãy ghi rõ “đừng sửa hoặc chạy cell” trong yêu cầu. **Dừng** ngắt lượt Codex. Nếu cell đã bắt đầu chạy, dùng nút dừng của Colab để ngắt cell.
 - Dấu **+** ở đầu sidebar bắt đầu chat mới. Chat, model và lịch sử được lưu riêng theo URL notebook trên máy đang chạy bridge.
@@ -81,6 +82,8 @@ npm.cmd start
 - Nếu đọc cell không phản hồi sau khoảng 20 giây, bridge ngắt worker bị treo để tránh các lượt chờ nối tiếp. Bấm **Kết nối notebook** rồi gửi lại yêu cầu. Thao tác sửa/chạy bị timeout có thể đã hoàn tất trên Colab, kiểm tra notebook trước khi lặp lại.
 
 Sidebar mở 50 tin nhắn gần nhất. Cuộn lên và bấm **Xem tin nhắn trước** để tải thêm, trong phạm vi 300 tin nhắn được giữ cho mỗi notebook. Bản nháp và file đang chọn được giữ riêng khi chuyển notebook trong cùng một phiên sidebar. Khi đóng hoặc tải lại sidebar, bản nháp trong RAM sẽ kết thúc.
+
+Lịch sử hoạt động được lưu cùng chat, mỗi nhóm giữ tối đa 100 hoạt động gần nhất. Lượt bị ngắt sẽ hiển thị **Đã dừng**, công cụ lỗi được đánh dấu riêng. Nhật ký chỉ ghi tên hoạt động và mô tả ngắn, công cụ notebook ghi tên và phạm vi cell khi có.
 
 Khi đính kèm `.ipynb`, bản xem trước lấy nội dung cell code, Markdown và raw theo thứ tự, bỏ output và dữ liệu ảnh nhúng. Mỗi cell có giới hạn 2.000 ký tự, tổng phần xem trước tối đa 12.000 ký tự. Thông tin đi kèm cho biết bản xem trước có bị cắt hay không.
 

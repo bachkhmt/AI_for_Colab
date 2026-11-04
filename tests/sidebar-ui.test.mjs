@@ -247,3 +247,45 @@ test('leaving Colab hides history controls and returning restores the draft', as
   await page.evaluate(url => window.switchNotebook(url), alpha);
   assert.equal(await page.locator('#prompt').inputValue(), 'Keep this draft');
 });
+
+test('live work appears inside chat, updates in place, and respects manual collapse', async t => {
+  const { page, emit } = await panel(t, [{ id: 'user', role: 'user', text: 'Tạo cell phân tích dữ liệu' }]);
+  const group = { id: 'work', role: 'activity', text: '', turnId: 'turn', revision: 1,
+    status: 'running', startedAt: Date.now() - 62000,
+    entries: [{ id: 'read', kind: 'notebook', label: 'Đọc notebook', detail: 'get_cells · cell 0–9', status: 'running', startedAt: Date.now() }] };
+  emit({ type: 'work', message: group });
+  await page.locator('.work-log').waitFor();
+  assert.match(await page.locator('.work-summary').textContent(), /Đang làm việc/);
+  assert.equal(await page.locator('.work-entry').count(), 1);
+  assert.equal(await page.locator('.work-log').evaluate(element => Math.round(element.getBoundingClientRect().width)),
+    await page.locator('#messages').evaluate(element => Math.round(element.getBoundingClientRect().width)));
+  await page.locator('.work-summary').click();
+  assert.equal(await page.locator('.work-log').getAttribute('open'), null);
+  emit({ type: 'work', message: { ...group, revision: 2, status: 'completed', endedAt: group.startedAt + 62000,
+    entries: [{ ...group.entries[0], status: 'completed', durationMs: 120 }] } });
+  await page.waitForFunction(() => document.querySelector('.work-summary')?.textContent.includes('1 phút 2 giây'));
+  assert.equal(await page.locator('.work-log').count(), 1);
+  assert.equal(await page.locator('.work-log').getAttribute('open'), null);
+  await page.locator('.work-summary').click();
+  assert.match(await page.locator('.work-entry').textContent(), /Đọc notebook/);
+  await page.evaluate(url => window.switchNotebook(url), bravo);
+  assert.equal(await page.locator('.work-log').count(), 0);
+});
+
+test('work labels are literal, failures remain visible, and user bubbles match the requested treatment', async t => {
+  const { page } = await panel(t, [
+    { id: 'user', role: 'user', text: 'User message' },
+    { id: 'work', role: 'activity', text: '', status: 'failed', revision: 1, startedAt: 1000, endedAt: 2000,
+      entries: [{ id: 'bad', label: '<img src=x onerror=alert(1)>', status: 'failed', detail: 'add_code_cell', error: 'Permission denied' }] },
+  ]);
+  assert.equal(await page.locator('.work-entry img').count(), 0);
+  assert.match(await page.locator('.work-entry').textContent(), /Permission denied/);
+  assert.equal(await page.locator('.work-log').getAttribute('data-status'), 'failed');
+  for (const colorScheme of ['light', 'dark']) {
+    await page.emulateMedia({ colorScheme });
+    assert.deepEqual(await page.locator('.message.user .message-body').evaluate(element => {
+      const style = getComputedStyle(element);
+      return [style.color, style.borderRadius, style.fontWeight];
+    }), ['rgb(0, 0, 0)', '20px', '400']);
+  }
+});

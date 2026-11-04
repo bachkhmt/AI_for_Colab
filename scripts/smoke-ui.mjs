@@ -111,6 +111,8 @@ try {
     assert.ok(!frontend.calls.some(call => call.name === 'execute_cell'));
   }
   assert.equal(await panel.locator('#error').isVisible(), false);
+  assert.ok(await panel.locator('.work-entry').count() > 0, 'Real notebook tool activity must appear in the chat');
+  assert.equal(await panel.locator('.work-entry[data-status="running"]').count(), 0);
   await panel.screenshot({ path: path.join(root, realColab ? 'test-results/sidebar-colab.png' : 'test-results/sidebar-chat.png') });
   console.log(`PASS: Installed Chromium extension, secure bridge, notebook pairing, live Codex chat, and streamed response. ${realColab ? 'Public Google Colab notebook read successfully.' : 'Colab frontend simulated.'}`);
 } finally {

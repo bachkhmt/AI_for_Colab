@@ -10,8 +10,8 @@
   --muted: #526057;
   --accent: #28684f;
   --effort-accent: #258367;
-  --prompt-bg: #e3f0e8;
-  --prompt-ink: #193c2e;
+  --prompt-bg: #edf7f2;
+  --prompt-ink: #000000;
   --send-bg: #21775f;
   --error: #983a33;
   --error-bg: #fbefed;
@@ -36,8 +36,8 @@
     --muted: #aebbb0;
     --accent: #90d0ad;
     --effort-accent: #6fc3a5;
-    --prompt-bg: #263e32;
-    --prompt-ink: #edf8ef;
+    --prompt-bg: #c8ded2;
+    --prompt-ink: #000000;
     --send-bg: #28836b;
     --error: #f3aa9e;
     --error-bg: #382723;
@@ -152,6 +152,7 @@ svg {
 }
 .notebook-icon { flex: none; color: var(--accent); }
 #notebook-title {
+  margin: 0;
   display: block;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -254,15 +255,42 @@ main {
 .message-body p:last-child { margin-bottom: 0; }
 .message.user { width: fit-content; max-width: 88%; margin-left: auto; }
 .message.user .message-header { justify-content: flex-end; }
+.message.user:not(.failed) .message-header { display: none; }
 .message.user .message-body {
-  padding: 10px 12px;
-  border-radius: 12px 12px 4px 12px;
+  padding: 12px 16px;
+  border-radius: 20px;
   background: var(--prompt-bg);
   color: var(--prompt-ink);
-  font-weight: 700;
+  font-weight: 400;
 }
 .message.user .message-body:empty { display: none; }
 .message.failed .message-header::after { content: "Gửi lỗi"; color: var(--error); }
+
+.message.work { margin-block: 16px 20px; }
+.work-log { color: var(--muted); font-size: 13px; line-height: 1.5; }
+.work-summary {
+  width: fit-content;
+  max-width: 100%;
+  cursor: pointer;
+  padding-block: 4px;
+  border-radius: 4px;
+}
+.work-summary:hover { color: var(--ink); }
+.work-summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+.work-log[open] .work-summary { width: 100%; padding-bottom: 9px; border-bottom: 1px solid var(--border); }
+.work-log[data-status="running"] .work-summary::after { content: " ···"; color: var(--accent); }
+.work-entries { list-style: none; margin: 8px 0 0; padding: 0; }
+.work-entry { display: flex; align-items: flex-start; gap: 8px; padding-block: 5px; }
+.work-entry > svg { flex: none; width: 14px; height: 14px; margin-top: 2px; }
+.work-entry > div { flex: 1; min-width: 0; }
+.work-label { color: var(--muted); overflow-wrap: anywhere; }
+.work-detail { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; }
+.work-status { flex: none; max-width: 95px; text-align: right; font-size: 12px; }
+.work-entry[data-status="running"] > svg { color: var(--accent); animation: pulse 1.2s infinite; }
+.work-entry[data-status="failed"] .work-status { color: var(--error); }
+@media (prefers-reduced-motion: reduce) {
+  .work-entry[data-status="running"] > svg { animation: none; }
+}
 
 .message-body code {
   padding: 1px 4px;

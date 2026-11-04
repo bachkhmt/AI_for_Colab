@@ -2,6 +2,7 @@ import { BridgeClient } from './bridge-client.js';
 import { renderMarkdown } from './render.js';
 import { acceptedExtensions, attachmentKind, MAX_FILES, MAX_FILE_BYTES } from './attachment-formats.js';
 import { CONNECTION_REQUEST_TIMEOUT_MS } from './connection-policy.js';
+import { renderWorkLog } from './work-log.js';
 
 const $ = id => document.getElementById(id);
 let client, session, notebook, bindSequence = 0, reconnectTimer, connecting = false;
@@ -189,7 +190,15 @@ function encodeFile(file) {
 function renderMessage(message) {
   let container = rendered.get(message.id);
   if (!container) {
-    container = document.createElement('article'); container.className = 'message ' + message.role;
+    container = document.createElement('article');
+    container.className = 'message ' + (message.role === 'activity' ? 'work' : message.role);
+    $('messages').append(container);
+    rendered.set(message.id, container);
+    if (message.role === 'activity') {
+      renderWorkLog(container, message);
+      renderedText.set(container, JSON.stringify(message));
+      return;
+    }
     const header = document.createElement('div'); header.className = 'message-header';
     header.textContent = message.role === 'user' ? 'Bạn' : 'Codex';
     const body = document.createElement('div'); body.className = 'message-body';
@@ -202,8 +211,14 @@ function renderMessage(message) {
       container.append(list);
     }
     container.append(body);
-    $('messages').append(container);
-    rendered.set(message.id, container);
+  }
+  if (message.role === 'activity') {
+    const signature = JSON.stringify(message);
+    if (renderedText.get(container) !== signature) {
+      renderWorkLog(container, message);
+      renderedText.set(container, signature);
+    }
+    return;
   }
   container.classList.toggle('failed', !!message.failed);
   if (renderedText.get(container) !== message.text) {
@@ -313,6 +328,19 @@ async function connectBridge() {
   current.addEventListener('event', async ({ detail: event }) => {
     if (client !== current || event.key !== notebook?.key) return;
     if (event.type === 'state') renderSession(event.session);
+    else if (event.type === 'work') {
+      if (!session || event.message?.role !== 'activity') return;
+      sessionVersion++;
+      const index = session.messages.findIndex(message => message.id === event.message.id);
+      if (index < 0) session.messages.push(event.message);
+      else session.messages[index] = event.message;
+      if (session.messages.length > 300) {
+        const removed = session.messages.splice(0, session.messages.length - 300);
+        for (const item of removed) { rendered.get(item.id)?.remove(); rendered.delete(item.id); }
+      }
+      scheduleMessageRender(event.message.id);
+      $('welcome').hidden = true;
+    }
     else if (event.type === 'delta') {
       if (!session) return;
       sessionVersion++;
