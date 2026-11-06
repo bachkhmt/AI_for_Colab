@@ -8,6 +8,7 @@ import { applyWorkDelta } from './work-delta.js';
 import { BridgeLauncher } from './bridge-launcher.js';
 
 const $ = id => document.getElementById(id);
+const panelTabId = Number(new URLSearchParams(location.search).get('tabId') ?? -1);
 let client, session, notebook, bindSequence = 0, reconnectTimer, connecting = false;
 let attachments = [];
 let sending = false;
@@ -421,9 +422,9 @@ function renderSession(next, { prepend = false } = {}) {
   else if (!prepend && (!same || nearBottom)) conversation.scrollTop = conversation.scrollHeight;
 }
 
-async function bindActiveTab() {
+async function bindPanelTab() {
   const sequence = ++bindSequence;
-  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  const tab = panelTabId >= 0 ? await chrome.tabs.get(panelTabId).catch(() => null) : null;
   if (sequence !== bindSequence) return;
   const key = identity(tab?.url);
   const previousKey = notebook?.key;
@@ -444,7 +445,7 @@ async function bindActiveTab() {
     updateModelPicker();
     $('notebook-title').textContent = 'Mở một notebook Colab'; $('notebook-state').textContent = 'Chọn notebook để bắt đầu'; $('notebook-dot').classList.remove('online'); updateControls(); return;
   }
-  notebook = { key, url: tab.url, title: tab.title || 'Colab notebook', tabId: tab.id };
+  notebook = { key, url: tab.url, title: tab.title || 'Colab notebook' };
   $('notebook-title').textContent = notebook.title.replace(/ - Colab$/, '');
   if (previousKey !== key) {
     session = null;
@@ -456,7 +457,7 @@ async function bindActiveTab() {
       const next = await client.request('bind', { url: notebook.url, title: notebook.title });
       if (sequence !== bindSequence) return;
       renderSession(next); activity(next.busy ? providerName() + ' đang làm việc…' : 'Sẵn sàng');
-    } catch (err) { error(err.message); }
+    } catch (err) { if (sequence === bindSequence) error(err.message); }
   }
 }
 
@@ -464,9 +465,9 @@ async function openColabConnection(event) {
   if (!notebook || event.key !== notebook.key) return;
   const target = new URL(event.url);
   if (identity(target.href) !== notebook.key || !new URLSearchParams(target.hash.slice(1)).has('mcpProxyToken')) throw new Error('Kết nối notebook không hợp lệ.');
-  const tab = await chrome.tabs.get(notebook.tabId);
-  if (identity(tab.url) !== notebook.key) throw new Error('Tab đã đổi notebook. Bấm Kết nối notebook lại.');
-  await chrome.tabs.update(notebook.tabId, { url: target.href });
+  const tab = await chrome.tabs.get(panelTabId);
+  if (identity(tab.url) !== event.key || notebook?.key !== event.key) throw new Error('Tab đã đổi notebook. Bấm Kết nối notebook lại.');
+  await chrome.tabs.update(panelTabId, { url: target.href });
   activity('Chấp nhận yêu cầu kết nối MCP trong Colab nếu xuất hiện…');
 }
 
@@ -545,7 +546,7 @@ async function connectBridge({ autoStart = true, manual = false } = {}) {
     $('bridge-help').textContent = !current.supportsControl ? 'Bridge đang dùng bản cũ. Dừng bridge trong cửa sổ đã mở rồi khởi động lại bằng bản mới.'
       : current.managed ? 'Bridge tự mở sẽ dừng sau 2 phút khi không còn sidebar và tác vụ. Chat được lưu trên máy này.'
         : 'Bridge đang chạy thủ công. Chat được lưu trên máy này, riêng cho từng notebook.';
-    await bindActiveTab();
+    await bindPanelTab();
     await loadProviderMetadata(current);
   } catch (err) {
     if (client !== current) return;
@@ -772,9 +773,8 @@ for (const button of document.querySelectorAll('[data-prompt]')) {
     updateControls();
   });
 }
-chrome.tabs.onActivated.addListener(bindActiveTab);
-chrome.tabs.onUpdated.addListener((tabId, change) => { if (tabId === notebook?.tabId && (change.url || change.title || change.status === 'complete')) bindActiveTab(); });
-chrome.tabs.onRemoved.addListener(tabId => { if (tabId === notebook?.tabId) bindActiveTab(); });
+chrome.tabs.onUpdated.addListener((tabId, change) => { if (tabId === panelTabId && (change.url || change.title || change.status === 'complete')) return bindPanelTab(); });
+chrome.tabs.onRemoved.addListener(tabId => { if (tabId === panelTabId) return bindPanelTab(); });
 setInterval(async () => {
   if (!client?.connected || !session || session.busy || connecting || changingChat || polling || document.hidden) return;
   const connection = client;

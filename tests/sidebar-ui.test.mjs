@@ -29,7 +29,8 @@ async function panel(t, history = messages(2), { offline = false, autoStart = tr
     available = true; return { ok: true, running: true };
   });
   await page.addInitScript(({ url, autoStart, paused, legacyPause }) => {
-    window.activeNotebook = url;
+    let notebookUrl = url;
+    let activeTabId = 1;
     window.localPreferences = { autoStartBridge: autoStart };
     window.sessionPreferences = { bridgeStopped: paused || legacyPause, ...(paused ? { bridgeStopSource: 'sidebar' } : {}) };
     const storageListeners = new Set();
@@ -44,14 +45,23 @@ async function panel(t, history = messages(2), { offline = false, autoStart = tr
     window.chrome.storage = { local: area('local', window.localPreferences), session: area('session', window.sessionPreferences),
       onChanged: { addListener: callback => storageListeners.add(callback), removeListener: callback => storageListeners.delete(callback) } };
     window.chrome.runtime = { id: 'a'.repeat(32), sendNativeMessage: (host, request) => window.nativeBridgeStart(host, request) };
-    const listeners = [];
-    const event = { addListener() {} };
-    window.chrome.tabs = {
-      query: async () => [{ id: 1, url: window.activeNotebook, title: window.activeNotebook.endsWith('alpha') ? 'Alpha' : 'Bravo' }],
-      onActivated: { addListener(callback) { listeners.push(callback); } },
-      onUpdated: event, onRemoved: event,
+    const events = () => {
+      const listeners = [];
+      return { addListener: callback => listeners.push(callback), emit: (...args) => Promise.all(listeners.map(callback => callback(...args))) };
     };
-    window.switchNotebook = async url => { window.activeNotebook = url; await Promise.all(listeners.map(callback => callback())); };
+    window.chrome.tabs = {
+      get: async id => id === 1 ? { id, url: notebookUrl, title: notebookUrl.endsWith('alpha') ? 'Alpha' : 'Bravo' } : { id, url: 'chrome://newtab/' },
+      query: async () => [await chrome.tabs.get(activeTabId)],
+      onActivated: events(), onUpdated: events(), onRemoved: events(),
+    };
+    window.switchNotebook = async url => {
+      notebookUrl = url;
+      await chrome.tabs.onUpdated.emit(1, { url });
+    };
+    window.activateTab = async id => {
+      activeTabId = id;
+      await chrome.tabs.onActivated.emit({ tabId: id, windowId: 1 });
+    };
     window.setInterval = callback => { window.pollStatus = callback; return 1; };
     const originalTimeout = window.setTimeout;
     window.timeoutBudgets = [];
@@ -107,13 +117,30 @@ async function panel(t, history = messages(2), { offline = false, autoStart = tr
       ws.send(JSON.stringify({ id, result }));
     });
   });
-  await page.goto('http://sidebar.test/sidepanel.html');
+  await page.goto('http://sidebar.test/sidepanel.html?tabId=1');
   if (offline && (!autoStart || paused || nativeError)) await page.waitForFunction(() => document.querySelector('#bridge-status').textContent === 'Offline' && !document.querySelector('#start-bridge').disabled);
   else await page.waitForFunction(() => document.querySelector('#account-status').textContent === 'ChatGPT');
   return { page, requests, handlers, states, nativeRequests,
     setAvailable: value => { available = value; }, disconnect: () => socket.close({ code: 1011, reason: 'Fixture crash' }),
     emit: event => socket.send(JSON.stringify({ event: { key: alpha, ...event } })) };
 }
+
+test('opening a new Chrome tab keeps the sidebar bound to its notebook', async t => {
+  const { page, requests } = await panel(t);
+  await page.locator('#prompt').fill('Notebook draft');
+  await page.evaluate(async () => {
+    await window.activateTab(2);
+    await chrome.tabs.onUpdated.emit(2, { status: 'complete' });
+    await window.pollStatus();
+    await window.activateTab(1);
+  });
+  assert.equal(await page.locator('#notebook-title').textContent(), 'Alpha');
+  assert.equal(await page.locator('#notebook-state').textContent(), 'Đã kết nối');
+  assert.equal(await page.locator('#prompt').inputValue(), 'Notebook draft');
+  assert.deepEqual(requests.filter(({ method }) => ['bind', 'unbind'].includes(method)), [
+    { method: 'bind', params: { url: alpha, title: 'Alpha' } },
+  ]);
+});
 
 test('unchanged state and compact status preserve message DOM and text selection', async t => {
   const { page, emit, states } = await panel(t);

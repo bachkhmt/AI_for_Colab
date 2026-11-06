@@ -8,7 +8,6 @@
   "host_permissions": ["https://colab.research.google.com/*", "http://127.0.0.1:8766/*"],
   "background": { "service_worker": "background.js" },
   "action": { "default_title": "Mở Codex cho notebook này" },
-  "side_panel": { "default_path": "sidepanel.html" },
   "content_security_policy": {
     "extension_pages": "script-src 'self'; object-src 'none'; connect-src ws://127.0.0.1:8766 http://127.0.0.1:8766; img-src 'self' data:;"
   }

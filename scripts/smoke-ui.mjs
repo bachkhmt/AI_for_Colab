@@ -59,15 +59,9 @@ try {
   const options = await background.evaluate(async id => chrome.sidePanel.getOptions({ tabId: id }), tabId);
   assert.equal(options.enabled, true);
   const panel = await context.newPage();
-  // Playwright opens the panel document in its own tab. Keep the notebook selected
-  // for chrome.tabs.query while exercising the real extension page and bridge.
-  await panel.addInitScript(id => {
-    if (!globalThis.chrome?.tabs) return;
-    const original = chrome.tabs.query.bind(chrome.tabs);
-    chrome.tabs.query = async options => options.active ? [await chrome.tabs.get(id)] : original(options);
-  }, tabId);
+  assert.equal(options.path, `sidepanel.html?tabId=${tabId}`);
   panel.on('pageerror', error => console.error('Panel error:', error.message));
-  await panel.goto(`chrome-extension://${extensionId}/sidepanel.html`);
+  await panel.goto(`chrome-extension://${extensionId}/${options.path}`);
   await panel.waitForFunction(expected => document.querySelector('#notebook-title').textContent.includes(expected) && !document.querySelector('#prompt').disabled, realColab ? 'scratchpad' : 'Demo Notebook');
   await panel.waitForFunction(() => document.querySelector('#account-status').textContent.startsWith('ChatGPT'));
   await mkdir(path.join(root, 'test-results'), { recursive: true });
