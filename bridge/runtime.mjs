@@ -6,8 +6,9 @@ import { EventEmitter } from 'node:events';
 import { JsonProcess } from './protocol.mjs';
 import { decodeAttachments } from './attachments.mjs';
 import { AttachmentProcessor } from './attachment-processor.mjs';
-import { colabConnectionUrl, notebookIdentity, notebookInstructions, dynamicTools, requiresExecution } from './policy.mjs';
+import { colabConnectionUrl, notebookIdentity, notebookInstructions, dynamicTools, requiresExecution, colabAccessError } from './policy.mjs';
 import { CONNECTION_TIMEOUT_MS } from '../extension/connection-policy.js';
+import { imageTypes } from '../extension/attachment-formats.js';
 import { describeTool, describeItem, startWork, finishWork, finishTurnWork } from './activity.mjs';
 import { SessionStore } from './session-store.mjs';
 import { OpenCodeRuntime } from './opencode-runtime.mjs';
@@ -15,9 +16,36 @@ import { createHash } from 'node:crypto';
 
 export const COLAB_PACKAGE = 'git+https://github.com/googlecolab/colab-mcp@b9ab3899e0f1fa493390b1fd6d54aa2e464ecdf1';
 const RECONNECT_MESSAGE = 'Kết nối notebook đã ngắt hoặc hết thời gian chờ. Bấm "Kết nối notebook" trong sidebar. Không tự thử lại công cụ. Nếu vừa sửa hoặc chạy cell, thao tác có thể đã hoàn tất; hãy kiểm tra trạng thái trước khi lặp lại.';
-const isColabTimeout = error => error?.code === 'COLAB_TIMEOUT' || error?.code === 'RPC_TIMEOUT';
+const isColabDisconnect = error => ['COLAB_TIMEOUT', 'RPC_TIMEOUT', 'COLAB_DISCONNECTED', 'COLAB_OUTPUT_TOO_LARGE'].includes(error?.code);
 const HISTORY_LIMIT = 300;
 const HISTORY_PAGE_SIZE = 50;
+
+function getCellsContent(result) {
+  const { content, structuredContent } = result;
+  if (result.isError || !Array.isArray(structuredContent?.cells) || !structuredContent.cells.some(cell => cell?.outputs?.length)) return content;
+  // Colab returns the same notebook JSON as both structured data and text.
+  const json = JSON.stringify(structuredContent);
+  const textIndex = content?.findIndex(item => item.type === 'text' && item.text === json);
+  if (textIndex === undefined || textIndex < 0) return content;
+  const images = [];
+  const cells = structuredContent.cells.map(cell => {
+    if (!Array.isArray(cell?.outputs)) return cell;
+    const outputs = cell.outputs.map(output => {
+      const mimeType = Object.values(imageTypes).find(type => typeof output?.data?.[type] === 'string');
+      if (!mimeType) return output;
+      const base64 = output.data[mimeType].replace(/\s/g, '');
+      if (!/^[A-Za-z0-9+/]+={0,2}$/.test(base64) || base64.length % 4 === 1) return output;
+      const data = { ...output.data };
+      delete data[mimeType];
+      images.push({ type: 'image', mimeType, data: Buffer.from(base64, 'base64').toString('base64') });
+      return { ...output, data, attachedImage: images.length };
+    });
+    return { ...cell, outputs };
+  });
+  if (!images.length) return content;
+  const text = JSON.stringify({ ...structuredContent, cells });
+  return [...content.slice(0, textIndex), { type: 'text', text }, ...images, ...content.slice(textIndex + 1)];
+}
 
 export async function findExecutable(name) {
   if (name === 'codex' && process.env.CODEX_BINARY) return process.env.CODEX_BINARY;
@@ -82,7 +110,7 @@ export class CodexRuntime extends EventEmitter {
 export class ColabWorker extends EventEmitter {
   constructor(root, { timeouts = {} } = {}) {
     super(); this.root = root;
-    this.timeouts = { discovery: 8000, read: 20_000, execution: 120_000, connection: 75_000, fallback: 2000, ...timeouts };
+    this.timeouts = { discovery: 8000, read: 20_000, getCells: 90_000, execution: 120_000, connection: 75_000, fallback: 2000, ...timeouts };
     this.requestChain = Promise.resolve();
   }
   async start() {
@@ -118,12 +146,24 @@ export class ColabWorker extends EventEmitter {
       beforeDispatch?.();
       const timeoutMs = method === 'tools/list' ? this.timeouts.discovery
         : params.name === 'open_colab_browser_connection' ? this.timeouts.connection
+        : params.name === 'get_cells' ? this.timeouts.getCells
         : requiresExecution({ name: params.name || '' }) ? this.timeouts.execution : this.timeouts.read;
       try {
-        return await rpc.request(method, { ...params, timeoutMs }, timeoutMs + this.timeouts.fallback);
+        const result = await rpc.request(method, { ...params, timeoutMs }, timeoutMs + this.timeouts.fallback);
+        const blocked = colabAccessError(result);
+        if (blocked) throw blocked;
+        return result;
       } catch (error) {
-        if (!isColabTimeout(error)) throw error;
+        const blocked = colabAccessError(error);
+        if (blocked) { this.close(); throw blocked; }
+        if (!isColabDisconnect(error)) throw error;
         this.close();
+        if (error.code === 'COLAB_OUTPUT_TOO_LARGE') {
+          throw Object.assign(new Error('Output vượt giới hạn 8 MiB của kết nối MCP. Bấm "Kết nối notebook", rồi thử đọc một ảnh nhỏ hơn hoặc đính kèm ảnh trong chat.'), { code: error.code });
+        }
+        if (error.code === 'COLAB_DISCONNECTED') {
+          throw Object.assign(new Error('Tab Colab đã đóng kết nối MCP. Bấm "Kết nối notebook" trong sidebar. Nếu vừa sửa hoặc chạy cell, hãy kiểm tra trạng thái trước khi lặp lại.'), { code: error.code });
+        }
         throw Object.assign(new Error(`${RECONNECT_MESSAGE} (${params.name || method}: ${timeoutMs} ms)`), { code: 'COLAB_TIMEOUT' });
       }
     });
@@ -404,6 +444,7 @@ export class SidebarService extends EventEmitter {
   }
 
   async worker(session) {
+    if (session.accessError) throw session.accessError;
     if (session.needsReconnect) throw new Error(RECONNECT_MESSAGE);
     if (!session.worker || session.worker.rpc?.closed) {
       session.toolCache = null; session.toolDiscovery = null;
@@ -417,12 +458,18 @@ export class SidebarService extends EventEmitter {
       worker.on('exit', () => { if (session.worker === worker) this.disconnectWorker(session, worker); });
     }
     const worker = session.worker;
-    await worker.start();
+    try { await worker.start(); }
+    catch (error) {
+      const blocked = colabAccessError(error);
+      if (blocked) { this.blockColabAccess(session, worker, blocked); throw blocked; }
+      throw error;
+    }
     this.checkWorker(session, worker);
     return worker;
   }
 
   checkWorker(session, worker) {
+    if (session.accessError) throw session.accessError;
     if (session.worker !== worker || session.needsReconnect || worker.closed || worker.rpc?.closed) {
       throw new Error('Kết nối notebook đã thay đổi. ' + RECONNECT_MESSAGE);
     }
@@ -435,6 +482,13 @@ export class SidebarService extends EventEmitter {
     session.connected = false; session.needsReconnect = true; session.allowExecution = false;
     worker?.close();
     this.publish(session);
+  }
+
+  blockColabAccess(session, worker, error) {
+    if (session.worker !== worker) return;
+    session.accessError = error;
+    this.disconnectWorker(session, worker);
+    this.push(session, 'error', { message: error.message });
   }
 
   async listTools(session, { refresh = false } = {}) {
@@ -453,7 +507,9 @@ export class SidebarService extends EventEmitter {
       } catch (error) {
         if (session.worker === worker) {
           session.toolCache = null;
-          if (isColabTimeout(error)) this.disconnectWorker(session, worker);
+          const blocked = colabAccessError(error);
+          if (blocked) { this.blockColabAccess(session, worker, blocked); throw blocked; }
+          if (isColabDisconnect(error)) this.disconnectWorker(session, worker);
         }
         throw error;
       } finally { if (session.toolDiscovery === discovery) session.toolDiscovery = null; }
@@ -477,6 +533,8 @@ export class SidebarService extends EventEmitter {
     session.connecting = true;
     session.openColab = openColab;
     session.needsReconnect = false;
+    // Only an explicit user connection request may check restored access.
+    session.accessError = null;
     const attempt = session.connectionAttempt = Symbol('connection');
     let worker;
     let timer;
@@ -488,7 +546,10 @@ export class SidebarService extends EventEmitter {
         this.push(session, 'activity', { message: 'Đang chuẩn bị Colab MCP… Lần đầu có thể cần tải môi trường.' });
         if (session.worker && !session.worker.rpc?.closed && session.wasConnected) {
           const previousWorker = session.worker;
-          const tools = await this.listTools(session, { refresh: true }).catch(() => []);
+          const tools = await this.listTools(session, { refresh: true }).catch(error => {
+            if (colabAccessError(error)) throw error;
+            return [];
+          });
           if (!tools.length && session.worker === previousWorker) this.disconnectWorker(session, previousWorker);
         }
         if (session.connectionAttempt !== attempt || session.connectionOwner !== owner) throw new Error(RECONNECT_MESSAGE);
@@ -503,6 +564,8 @@ export class SidebarService extends EventEmitter {
             checkAttempt();
           },
         });
+        const blocked = colabAccessError(result);
+        if (blocked) throw blocked;
         this.checkWorker(session, worker);
         checkAttempt();
         const tools = await this.listTools(session, { refresh: true });
@@ -518,6 +581,11 @@ export class SidebarService extends EventEmitter {
       });
       return await Promise.race([operation, deadline]);
     } catch (error) {
+      const blocked = colabAccessError(error);
+      if (blocked && session.connectionAttempt === attempt) {
+        this.blockColabAccess(session, worker || session.worker, blocked);
+        throw blocked;
+      }
       if (session.connectionAttempt === attempt) this.disconnectWorker(session, session.worker);
       throw error;
     } finally {
@@ -709,6 +777,8 @@ export class SidebarService extends EventEmitter {
             result = await activeWorker.request('tools/call', { name: tool.name, arguments: args.arguments || {} }, { beforeDispatch });
             checkToolChat();
             this.checkWorker(session, activeWorker);
+            const blocked = colabAccessError(result);
+            if (blocked) throw blocked;
             if (result.isError) {
               session.toolCache = null;
               const text = result.content?.filter(item => item.type === 'text').map(item => item.text).join('\n') || '';
@@ -716,6 +786,7 @@ export class SidebarService extends EventEmitter {
                 throw Object.assign(new Error(RECONNECT_MESSAGE), { code: 'COLAB_TIMEOUT' });
               }
             }
+            if (tool.name === 'get_cells') result = { ...result, content: getCellsContent(result) };
           } else throw new Error('Unsupported notebook tool');
           const contentItems = result.content?.map(item => item.type === 'image'
             ? { type: 'inputImage', imageUrl: `data:${item.mimeType};base64,${item.data}` }
@@ -727,10 +798,13 @@ export class SidebarService extends EventEmitter {
           this.push(session, 'activity', { message: `${toolName} · ${((performance.now() - started) / 1000).toFixed(1)} giây${result.isError ? ' · có lỗi' : ''}` });
           this.publish(session);
         } catch (error) {
+          const blocked = colabAccessError(error);
           if (activeWorker && session.worker === activeWorker) {
             session.toolCache = null;
-            if (isColabTimeout(error)) this.disconnectWorker(session, activeWorker);
+            if (blocked) this.blockColabAccess(session, activeWorker, blocked);
+            else if (isColabDisconnect(error)) this.disconnectWorker(session, activeWorker);
           }
+          if (blocked) error = blocked;
           runtime.rpc.reply(id, { success: false, contentItems: [{ type: 'inputText', text: error.message }] });
           const work = finishWork(session, activityId, 'failed', error.message, performance.now() - started);
           if (work) this.push(session, 'work', { message: work });

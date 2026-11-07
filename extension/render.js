@@ -12,10 +12,85 @@ function inline(parent, text) {
 }
 
 const renders = new WeakMap();
+const fencePattern = /^ {0,3}(`{3,}|~{3,})[ \t]*(.*)$/;
 
-export function renderMarkdown(target, text) {
+function tableCells(line) {
+  const text = line.trim();
+  const cells = [];
+  let start = 0;
+  // An escaped pipe is content. Paired backslashes leave the following pipe unescaped.
+  for (const match of text.matchAll(/\\[\\|]|\|/g)) {
+    if (match[0] !== '|') continue;
+    if (match.index > 0) cells.push(text.slice(start, match.index));
+    start = match.index + 1;
+  }
+  if (!start) return null;
+  if (start < text.length) cells.push(text.slice(start));
+  return cells.map(cell => cell.trim().replace(/\\\|/g, '|'));
+}
+
+function readTable(lines, start) {
+  const separator = lines[start + 1];
+  if (!lines[start].includes('|') || !/^[ \t]*[|:-]/.test(separator || '')) return;
+  const headers = tableCells(lines[start]);
+  const delimiters = tableCells(separator) ?? [separator.trim()];
+  if (!headers?.length || headers.length !== delimiters.length || !delimiters.every(cell => /^:?-+:?$/.test(cell))) return;
+
+  const alignments = delimiters.map(cell => cell.endsWith(':') ? (cell.startsWith(':') ? 'center' : 'right') : 'left');
+  const rows = [];
+  let end = start + 2;
+  for (; end < lines.length; end++) {
+    const line = lines[end];
+    if (fencePattern.test(line) || /^ {0,3}(?:>|#{1,6}\s|(?:[-+*]|\d{1,9}[.)])\s)/.test(line)) break;
+    const cells = tableCells(line);
+    if (!cells?.length) break;
+    rows.push({ text: line, cells });
+  }
+  return { type: 'table', text: lines.slice(start, end).join('\n'), header: lines[start] + '\n' + separator,
+    headers, alignments, rows, end };
+}
+
+function tableRow(cells, alignments, heading = false) {
+  const row = document.createElement('tr');
+  for (const [index, alignment] of alignments.entries()) {
+    const cell = document.createElement(heading ? 'th' : 'td');
+    if (heading) cell.scope = 'col';
+    cell.style.textAlign = alignment;
+    inline(cell, cells[index] ?? '');
+    row.append(cell);
+  }
+  return row;
+}
+
+function renderTable(block, previous) {
+  let wrapper = previous?.header === block.header ? previous.node : null;
+  if (!wrapper) {
+    previous = undefined;
+    wrapper = document.createElement('div');
+    wrapper.className = 'message-table';
+    wrapper.tabIndex = 0;
+    wrapper.setAttribute('role', 'region');
+    wrapper.setAttribute('aria-label', 'Bảng trong tin nhắn');
+    const table = document.createElement('table');
+    table.createTHead().append(tableRow(block.headers, block.alignments, true));
+    table.createTBody();
+    wrapper.append(table);
+  }
+  const body = wrapper.firstChild.tBodies[0];
+  const previousRows = [...body.rows];
+  for (const [index, row] of block.rows.entries()) {
+    if (row.text === previous?.rows[index]?.text) continue;
+    const next = tableRow(row.cells, block.alignments);
+    if (previousRows[index]) previousRows[index].replaceWith(next);
+    else body.append(next);
+  }
+  for (const row of previousRows.slice(block.rows.length)) row.remove();
+  return wrapper;
+}
+
+export function renderMarkdown(target, text, { streaming = false } = {}) {
   const previous = renders.get(target);
-  if (previous?.text === text) return;
+  if (previous?.text === text && previous.streaming === streaming) return;
   const blocks = [];
   const addProse = value => {
     for (const paragraph of value.split(/\n\s*\n/)) {
@@ -25,9 +100,16 @@ export function renderMarkdown(target, text) {
   const lines = text.split(/\r?\n/);
   let prose = [];
   for (let index = 0; index < lines.length; index++) {
-    const opening = lines[index].match(/^ {0,3}(`{3,}|~{3,})[ \t]*(.*)$/);
+    const opening = lines[index].match(fencePattern);
     if (!opening || (opening[1][0] === '`' && opening[2].includes('`'))) {
-      prose.push(lines[index]);
+      const table = readTable(lines, index);
+      if (!table) prose.push(lines[index]);
+      else {
+        addProse(prose.join('\n'));
+        prose = [];
+        blocks.push(table);
+        index = table.end - 1;
+      }
       continue;
     }
     addProse(prose.join('\n'));
@@ -39,18 +121,21 @@ export function renderMarkdown(target, text) {
       if (closing && closing[0] === fence[0] && closing.length >= fence.length) break;
       codeLines.push(lines[index]);
     }
-    blocks.push({ type: 'code', text: codeLines.join('\n'), language: info.trim().split(/\s+/, 1)[0] });
+    const highlight = !streaming || index < lines.length;
+    blocks.push({ type: 'code', text: codeLines.join('\n'), language: info.trim().split(/\s+/, 1)[0], highlight });
   }
   addProse(prose.join('\n'));
   let preceding = null;
   for (const [index, block] of blocks.entries()) {
     const old = previous?.blocks[index];
-    if (old && old.type === block.type && old.text === block.text && old.language === block.language) {
+    if (old && old.type === block.type && old.text === block.text && old.language === block.language && old.highlight === block.highlight) {
       block.node = old.node;
     } else if (block.type === 'code') {
       const fragment = document.createDocumentFragment();
-      appendCodeBlock(fragment, block.text, block.language);
+      appendCodeBlock(fragment, block.text, block.language, block.highlight);
       block.node = fragment.firstChild;
+    } else if (block.type === 'table') {
+      block.node = renderTable(block, old);
     } else {
       block.node = document.createElement('p');
       inline(block.node, block.text);
@@ -61,10 +146,10 @@ export function renderMarkdown(target, text) {
   }
   let excess = preceding ? preceding.nextSibling : target.firstChild;
   while (excess) { const next = excess.nextSibling; excess.remove(); excess = next; }
-  renders.set(target, { text, blocks });
+  renders.set(target, { text, blocks, streaming });
 }
 
-function appendCodeBlock(target, code, languageLabel) {
+function appendCodeBlock(target, code, languageLabel, highlight) {
   const wrapper = document.createElement('div');
   wrapper.className = 'code-block';
   const header = document.createElement('div');
@@ -93,8 +178,8 @@ function appendCodeBlock(target, code, languageLabel) {
 
   const language = languageLabel.toLowerCase().replace(/^c\+\+$/, 'cpp').replace(/^c#$/, 'csharp');
   const highlighter = globalThis.hljs;
-  // The response is rendered on every streamed update. Keep very long blocks fast.
-  if (code.length <= 20_000 && /^[a-z0-9_-]+$/.test(language) && highlighter?.getLanguage(language)) {
+  // Color streamed code once its fence closes or the final message arrives.
+  if (highlight && code.length <= 20_000 && /^[a-z0-9_-]+$/.test(language) && highlighter?.getLanguage(language)) {
     content.classList.add('language-' + language);
     highlighter.highlightElement(content);
   }

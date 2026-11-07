@@ -15,7 +15,7 @@ let browser;
 try {
   await worker.start();
   browser = await chromium.launch({ channel: 'chromium', headless: true });
-  const page = await browser.newPage();
+  const page = await browser.newPage({ locale: 'en-US' });
   // Grant only Colab's loopback permission in this disposable test profile.
   const cdp = await browser.newBrowserCDPSession();
   const { browserContextIds } = await cdp.send('Target.getBrowserContexts');
@@ -49,6 +49,8 @@ try {
   }
   const response = await connection;
   assert.equal(response.structuredContent?.result, true, 'Google Colab did not accept the MCP connection from a signed-out Chromium profile');
+  const runtimeDisconnected = page.getByRole('button', { name: 'Connect Connect to a new runtime', exact: true });
+  await runtimeDisconnected.waitFor({ timeout: 5000 });
   const { tools } = await worker.request('tools/list');
   assert.ok(tools.some(tool => tool.name === 'get_cells'));
   console.log(`PASS: Real Google Colab browser frontend connected. Tools: ${tools.filter(tool => tool.name !== 'open_colab_browser_connection').map(tool => tool.name).join(', ')}`);
@@ -60,4 +62,22 @@ try {
     timings.push(Math.round(performance.now() - started));
   }
   console.log(`PASS: Three bounded reads from the public blank Colab notebook: ${timings.join(', ')} ms. No cell was run.`);
+  const added = await worker.request('tools/call', {
+    name: 'add_code_cell', arguments: { cellIndex: 1, language: 'python', code: '# MCP smoke test' },
+  });
+  assert.equal(added.isError, false, JSON.stringify(added.content));
+  const cellId = added.structuredContent?.newCellId;
+  assert.ok(cellId, 'The new cell must have an ID');
+  const content = '# Edited through MCP with the runtime disconnected';
+  const updated = await worker.request('tools/call', { name: 'update_cell', arguments: { cellId, content } });
+  assert.equal(updated.isError, false, JSON.stringify(updated.content));
+  const readBack = await worker.request('tools/call', {
+    name: 'get_cells', arguments: { cellIndexStart: 1, cellIndexEnd: 1, includeOutputs: false },
+  });
+  assert.equal(readBack.isError, false, JSON.stringify(readBack.content));
+  const cell = readBack.structuredContent?.cells?.[0];
+  assert.equal(cell?.id, cellId);
+  assert.deepEqual(cell.source, [content]);
+  assert.equal(await runtimeDisconnected.isVisible(), true, 'Editing through MCP must leave the runtime disconnected');
+  console.log('PASS: Added, edited, and read back a Colab cell with the runtime disconnected.');
 } finally { await browser?.close(); worker.close(); }

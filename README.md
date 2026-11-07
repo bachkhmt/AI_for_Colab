@@ -2,6 +2,10 @@
 
 Chat với trợ lý AI ngay bên cạnh notebook Google Colab. Sidebar là một tiện ích Chrome kết nối với bridge chạy trên máy bạn để đọc, sửa hoặc chạy cell theo yêu cầu. **Codex vẫn là backend mặc định**, dùng tài khoản ChatGPT đã đăng nhập trong Codex CLI. Bạn có thể chuyển sang **OpenCode** trong bộ chọn model để dùng các model đã cấu hình ở OpenCode.
 
+Đây là tiện ích độc lập, không do Google hoặc OpenAI phát hành hay bảo chứng. Bản hiện tại dành cho sử dụng cục bộ với tài khoản riêng của từng người. Không cung cấp runtime Colab hoặc tài khoản AI của bạn cho người khác qua bridge. Cơ chế đăng nhập Codex app-server hiện tại không dành cho dịch vụ thương mại hoặc hosted; xem [tài liệu OpenAI](https://learn.chatgpt.com/docs/app-server#auth-endpoints) trước khi thay đổi mô hình sử dụng.
+
+**Trước khi kết nối:** nội dung notebook mà agent đọc, output được yêu cầu, tin nhắn và file đính kèm có thể được gửi đến nhà cung cấp model đã chọn. Lịch sử còn được lưu trên máy bởi bridge và CLI. Chỉ sử dụng dữ liệu bạn có quyền chia sẻ. Đọc [luồng dữ liệu và lưu trữ](docs/privacy.md), [giới hạn sử dụng và kết quả rà soát](docs/terms-review.md), cùng [thông tin thư viện](THIRD_PARTY_NOTICES.md). Rà soát mã nguồn không bảo đảm mọi tác vụ đều hợp lệ hoặc tài khoản sẽ không bị hạn chế.
+
 ## Dùng thêm OpenCode (tùy chọn)
 
 Luồng cài và sử dụng Codex bên dưới vẫn giữ nguyên. Để thêm OpenCode trên máy chạy bridge:
@@ -22,6 +26,8 @@ Dùng OpenCode CLI v2 (`@opencode/cli`) để tương thích với dữ liệu O
 Mỗi tab chat ghi nhớ backend, model, mức effort và phiên hội thoại riêng. Khi đổi provider ở chat đã có nội dung, sidebar mở một tab mới và giữ tab cũ để bạn quay lại. Notebook mới và lịch sử cũ chưa có trường provider mặc định dùng Codex. Tạo tab mới trong một chat OpenCode sẽ tiếp tục chọn OpenCode.
 
 OpenCode chỉ được cấp hai công cụ notebook qua MCP của bridge. Đọc/sửa cell, file đính kèm, hoạt động trực tiếp, nút **Dừng** và công tắc **Cho phép chạy cell** dùng chung chính sách của sidebar. Mỗi chat OpenCode dùng server cục bộ và token công cụ riêng; server chỉ khởi động khi cần, rồi đóng khi đổi tab hoặc dừng bridge. Cấu hình toàn cục của OpenCode không bị sửa. Nếu CLI không nằm trong PATH, có thể đặt biến môi trường `OPENCODE_BINARY` thành đường dẫn tuyệt đối tới executable OpenCode trước khi mở bridge.
+
+Từng provider có điều khoản và phương thức xác thực riêng. Dùng thông tin đăng nhập được provider cho phép cho OpenCode; không dùng plugin chuyển tiếp cookie/token từ ứng dụng khác để vượt hạn chế. Với Claude qua OpenCode, dùng Anthropic API key hoặc dịch vụ cloud được hỗ trợ; không dùng đăng nhập thuê bao Claude Pro/Max. [Hướng dẫn provider OpenCode](https://opencode.ai/docs/providers/#anthropic) · [Quy định xác thực Anthropic](https://code.claude.com/docs/en/legal-and-compliance#authentication-and-credential-use).
 
 Kiểm tra tích hợp với CLI OpenCode thật, model giả lập trên localhost và notebook giả lập (không cần API key hoặc gọi model bên ngoài):
 
@@ -99,6 +105,8 @@ npm.cmd start
 4. Nếu Colab hiện **Connect to a local Colab MCP server**, chọn **Connect**. Nếu Chrome hỏi quyền truy cập mạng cục bộ cho Colab, chọn **Allow / Cho phép**.
 5. Khi sidebar báo **Đã kết nối**, gửi thử: “Đọc notebook này và tóm tắt các cell. Đừng sửa hoặc chạy cell nào.”
 
+**Kết nối notebook** ghép sidebar với tài liệu đang mở. Bạn có thể đọc, thêm và sửa cell khi runtime Colab chưa bật. Chỉ cần runtime khi chạy code để tạo kết quả mới.
+
 ### Tự chạy bridge khi mở sidebar trên Windows
 
 Chỉ cần cài một lần sau khi đã nạp tiện ích vào Chrome:
@@ -127,10 +135,13 @@ Bộ cài dùng Native Messaging của Chrome, đăng ký trong tài khoản Win
 - Trong luồng chat, nhóm **Đang làm việc / Đã làm việc** hiển thị các công cụ đang chạy, kết quả hoàn tất hoặc lỗi và thời gian thực hiện. Bấm tiêu đề nhóm để mở hoặc thu gọn. Các sự kiện công cụ do app-server phát ra được hiển thị theo hoạt động thực tế. [Sự kiện app-server](https://learn.chatgpt.com/docs/app-server#events)
 - Dấu **+** trong ô chat dùng để đính kèm file. Bạn cũng có thể kéo thả file hoặc dán ảnh. Tối đa **5 file, tổng 10 MB**. Hỗ trợ ảnh, PDF, DOCX, CSV, JSON, notebook và các định dạng mã nguồn thông dụng. Với ZIP, Codex nhận danh sách và trích đoạn từ một số file văn bản bên trong. File đính kèm đi vào cuộc chat Codex.
 - **Cho phép chạy cell** mặc định tắt. Tùy chọn này kiểm soát việc chạy code. Nếu chỉ muốn đọc, hãy ghi rõ “đừng sửa hoặc chạy cell” trong yêu cầu. **Dừng** ngắt lượt Codex. Nếu cell đã bắt đầu chạy, dùng nút dừng của Colab để ngắt cell.
+- Khi chưa cho phép chạy cell, chỉ các công cụ tài liệu đã nhận diện (`get_cells`, `list_cells`, `add_code_cell`, `add_text_cell`, `update_cell`, `delete_cell`, `move_cell`) được đi qua. Công cụ mới hoặc tên tương tự vẫn yêu cầu quyền thực thi. Công tắc không kiểm tra hay miễn trừ điều khoản cho nội dung code.
+- Nếu công cụ hoặc kết nối báo rõ tài khoản bị Colab chặn vì chính sách, bridge ngắt worker, tắt quyền chạy cell và chặn các lần gọi tiếp theo của notebook đó trong phiên bridge. Xem thông báo của Google và dùng quy trình kháng nghị khi cần; chỉ bấm **Kết nối notebook** để kiểm tra lại sau khi quyền truy cập được khôi phục. Không dùng tính năng kết nối lại, tài khoản khác hoặc runtime khác để vượt lệnh chặn. Nếu cảnh báo chỉ xuất hiện trong giao diện Colab, bridge có thể không nhận được lý do và chỉ báo timeout.
 - Dấu **+** ở đầu sidebar mở một **tab chat mới**, bắt đầu ngữ cảnh mới và giữ lại chat cũ. Bấm **Chat 1**, **Chat 2**… dưới phần kết nối để chuyển qua lại. Mỗi notebook có các tab riêng; lịch sử, model/effort và tab đang chọn được lưu trên máy đang chạy bridge. Chat đang có trước khi cập nhật trở thành **Chat 1**.
 - Các tab dùng chung notebook và kết nối MCP. Chờ lượt trả lời/kết nối hoàn tất hoặc bấm **Dừng** trước khi đổi tab. Mỗi lần đổi tab, **Cho phép chạy cell** tắt lại. Chưa có thao tác xóa tab; chat cũ tiếp tục được giữ.
 - Khi đọc tổng quan, Codex bắt đầu với tối đa 10 cell, chưa lấy output, rồi đọc tiếp khi cần. Output dài hoặc hình ảnh có thể làm phản hồi lớn, chỉ yêu cầu output của những cell cần xem.
-- Nếu đọc cell không phản hồi sau khoảng 20 giây, bridge ngắt worker bị treo để tránh các lượt chờ nối tiếp. Bấm **Kết nối notebook** rồi gửi lại yêu cầu. Thao tác sửa/chạy bị timeout có thể đã hoàn tất trên Colab, kiểm tra notebook trước khi lặp lại.
+- `get_cells` có tối đa 90 giây để đọc cell và output. Khi xem ảnh hoặc biểu đồ lớn, chat lấy output từng cell. Nếu vẫn hết thời gian chờ, bấm **Kết nối notebook** rồi yêu cầu đọc lại cell cần xem. Thao tác sửa hoặc chạy bị timeout có thể đã hoàn tất trên Colab. Hãy kiểm tra notebook trước khi lặp lại.
+- Kết nối Colab MCP nhận tối đa 8 MiB cho mỗi phản hồi, tính cả ảnh mã hóa và JSON. Nếu sidebar báo output quá lớn, hãy kết nối lại rồi dùng ảnh có độ phân giải thấp hơn hoặc đính kèm ảnh trực tiếp trong chat.
 
 Sidebar mở 50 tin nhắn gần nhất. Cuộn lên và bấm **Xem tin nhắn trước** để tải thêm, trong phạm vi 300 tin nhắn được giữ cho mỗi chat. Bản nháp và file đang chọn được giữ riêng cho từng tab chat và notebook trong cùng một phiên sidebar. Khi đóng hoặc tải lại sidebar, bản nháp trong RAM sẽ kết thúc.
 

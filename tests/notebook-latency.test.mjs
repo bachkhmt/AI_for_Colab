@@ -10,7 +10,7 @@ const deferred = () => {
   const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
   return { promise, resolve, reject };
 };
-function fixture(handle = async () => ({ content: [{ type: 'text', text: 'cell' }] })) {
+function fixture(handle = async () => ({ content: [{ type: 'text', text: 'cell' }] }), tools = fakeTools) {
   const codex = new EventEmitter();
   const replies = [];
   codex.rpc = { reply: (id, result) => replies.push({ id, result }) };
@@ -25,7 +25,7 @@ function fixture(handle = async () => ({ content: [{ type: 'text', text: 'cell' 
       options.beforeDispatch?.();
       worker.calls.push({ method, params });
       if (params?.name === 'open_colab_browser_connection') return { structuredContent: { result: true } };
-      return method === 'tools/list' ? { tools: fakeTools } : handle(method, params, worker);
+      return method === 'tools/list' ? { tools } : handle(method, params, worker);
     };
     workers.push(worker);
     return worker;
@@ -108,6 +108,51 @@ test('ordinary tool errors preserve the connection and execution remains gated',
   } finally { service.close(); }
 });
 
+test('the notebook stays editable when the compute runtime is disconnected', async () => {
+  const { service, session, workers, call } = fixture(async (_method, params) => params.name === 'execute_cell'
+    ? { isError: true, content: [{ type: 'text', text: 'Colab runtime is disconnected.' }] }
+    : { content: [{ type: 'text', text: 'Notebook operation succeeded.' }] });
+  try {
+    await service.connect(session, () => {}, {});
+    assert.equal(session.allowExecution, false);
+    assert.equal((await call('update_cell')).success, true);
+    assert.equal((await call('execute_cell')).success, false);
+    assert.equal(workers[0].calls.some(call => call.params?.name === 'execute_cell'), false);
+
+    session.allowExecution = true;
+    const execution = await call('execute_cell');
+    assert.equal(execution.success, false);
+    assert.match(execution.contentItems[0].text, /runtime is disconnected/);
+
+    session.allowExecution = false;
+    assert.equal((await call('update_cell')).success, true);
+    assert.equal((await call('list_cells')).success, true);
+    assert.equal((await service.status(session)).connected, true);
+    assert.equal(workers.length, 1);
+    assert.equal(workers[0].closed, false);
+  } finally { service.close(); }
+});
+
+test('get_cells passes Colab plot outputs to the model as images alongside the cell text', async () => {
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jN1sAAAAASUVORK5CYII=';
+  const structuredContent = { cells: [{ id: 'plot', source: ['show_plot()'], outputs: [
+    { output_type: 'display_data', data: { 'text/plain': ['Plot'], 'image/png': png.slice(0, 30) + '\n' + png.slice(30) } },
+    { output_type: 'stream', text: ['Axis order: ZYX'] },
+  ] }] };
+  const { service, call } = fixture(async () => ({ structuredContent, content: [{ type: 'text', text: JSON.stringify(structuredContent) }] }),
+    [...fakeTools, { name: 'get_cells' }]);
+  try {
+    const { success, contentItems } = await call('get_cells');
+    assert.equal(success, true);
+    const [text, image] = contentItems;
+    assert.deepEqual(JSON.parse(text.text).cells[0], { id: 'plot', source: ['show_plot()'], outputs: [
+      { output_type: 'display_data', data: { 'text/plain': ['Plot'] }, attachedImage: 1 },
+      { output_type: 'stream', text: ['Axis order: ZYX'] },
+    ] });
+    assert.deepEqual(image, { type: 'inputImage', imageUrl: 'data:image/png;base64,' + png });
+  } finally { await service.close(); }
+});
+
 test('late discovery from a released worker cannot overwrite the replacement', async () => {
   const { service, session, workers } = fixture();
   try {
@@ -174,6 +219,33 @@ test('MCP transport timeouts returned as tool errors require reconnect', async (
     assert.equal(workers[0].closed, true);
     assert.equal(session.connected, false);
   } finally { service.close(); }
+});
+
+test('a slow get_cells image response can arrive after the ordinary read deadline', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const worker = new ColabWorker('/unused');
+  t.after(() => worker.close());
+  const started = deferred();
+  const calls = [];
+  const image = { type: 'image', mimeType: 'image/png', data: 'AQ==' };
+  worker.rpc = {
+    closed: false,
+    request(_method, params, deadline) {
+      calls.push([params.name, params.timeoutMs, deadline]);
+      if (params.name !== 'get_cells') return Promise.resolve({ content: [] });
+      started.resolve();
+      return new Promise(resolve => setTimeout(() => resolve({ content: [image] }), 25_000));
+    },
+    close() { this.closed = true; },
+  };
+
+  const read = worker.request('tools/call', { name: 'get_cells', arguments: { cellIndexStart: 3, cellIndexEnd: 3, includeOutputs: true } });
+  await started.promise;
+  t.mock.timers.tick(25_000);
+  assert.deepEqual(await read, { content: [image] });
+  await worker.request('tools/call', { name: 'list_cells' });
+  assert.deepEqual(calls, [['get_cells', 90_000, 92_000], ['list_cells', 20_000, 22_000]]);
+  assert.equal(worker.rpc.closed, false);
 });
 
 test('worker serializes dispatch so queued discovery cannot interrupt execution', async () => {

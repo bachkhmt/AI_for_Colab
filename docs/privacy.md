@@ -1,0 +1,39 @@
+# Dữ liệu khi sử dụng sidebar
+
+Ngày đối chiếu mã nguồn: 05/11/2026. Tài liệu này mô tả bản cài cục bộ hiện tại; không phải xác nhận phê duyệt của Google, OpenAI, tổ chức quản lý tài khoản hoặc Chrome Web Store.
+
+## Dữ liệu đi đâu
+
+1. Extension lấy URL, tiêu đề và ID tab của notebook được chọn để ghép đúng phiên. Tin nhắn, file bạn chọn và thông tin notebook được gửi qua WebSocket đến bridge tại `127.0.0.1` trên máy bạn. Pairing key xác thực kết nối này; nó không phải token đăng nhập Google/OpenAI.
+2. Bridge dùng Google Colab MCP chạy cục bộ để thao tác notebook trong trình duyệt. Các cell được yêu cầu và output được chọn trở thành kết quả công cụ cho agent. Đọc notebook có thể đưa mã nguồn, dữ liệu hoặc bí mật xuất hiện trong các cell/output vào ngữ cảnh model.
+3. Với Codex, bridge chuyển tin nhắn và kết quả công cụ cho Codex app-server. Với OpenCode, dữ liệu đi qua CLI tới provider/model bạn chọn và các endpoint, gateway hoặc plugin bạn đã cấu hình. Bridge không kiểm chứng chính sách dữ liệu của từng cấu hình OpenCode.
+4. Nhà cung cấp model xử lý dữ liệu theo loại tài khoản, hợp đồng và thiết lập riêng của bạn. Không mặc định rằng dữ liệu không được lưu, không dùng để huấn luyện, chỉ lưu trong một quốc gia hoặc được bao phủ bởi hợp đồng Workspace của Google.
+
+Mã bridge/extension hiện tại không có endpoint telemetry của tác giả. Điều này không có nghĩa Codex CLI, OpenCode, plugin, Google và nhà cung cấp model không tạo log hoặc thu thập dữ liệu riêng. Các kết nối tới dịch vụ bên ngoài do những thành phần đó quản lý.
+
+## File đính kèm
+
+Ảnh hợp lệ được chuyển dưới dạng ảnh tới model. Các file khác được trích xuất thành bản xem trước văn bản có giới hạn; ZIP gồm danh sách file và một số trích đoạn. Notebook đính kèm bỏ output và ảnh nhúng khỏi bản xem trước. Không chạy code, macro hoặc nội dung file để trích xuất.
+
+File được xử lý trong RAM/worker, không có bước lưu nguyên bản file đính kèm xuống đĩa trong mã bridge. Lịch sử bridge vẫn lưu tên và dung lượng file. CLI và provider có thể lưu ngữ cảnh đã nhận, bao gồm ảnh hoặc nội dung trích xuất; bộ nhớ ảo, crash dump và công cụ sao lưu của hệ điều hành nằm ngoài kiểm soát của bridge.
+
+## Dữ liệu trên máy
+
+- `.state/sessions/`, `.state/chats/`, danh mục và bản sao lịch sử cũ lưu nội dung chat, lựa chọn model, liên kết notebook và thông tin phiên. Bridge giữ tối đa 300 mục lịch sử cho mỗi chat, nhưng chat cũ và bản sao không có lịch tự hết hạn.
+- `.state/bridge.log` và `.previous` có log khởi động/lỗi. Thông báo lỗi từ tiến trình phụ có thể chứa dữ liệu; kiểm tra và che thông tin trước khi chia sẻ log.
+- Codex và OpenCode có kho lịch sử, cấu hình, thông tin xác thực và log riêng. Xóa lịch sử bridge không xóa các kho này hay dữ liệu tại provider.
+- Pairing key nằm trong `.state/config.json` và `extension/local-config.js`. Phiên Google nằm trong trình duyệt; bridge không có chức năng xuất cookie Google. Cài tự khởi động đọc metadata extension trong Chrome để tìm ID, không lấy cookie đăng nhập.
+- Các file lịch sử của bridge là JSON, không được bridge mã hóa ở tầng ứng dụng. Quyền truy cập và mã hóa ổ đĩa do Windows/người quản trị quản lý; không coi `.gitignore` là biện pháp bảo vệ khỏi người có quyền đọc máy.
+- Tùy chọn tự khởi động lưu trong `chrome.storage.local`; trạng thái dừng tạm dùng `chrome.storage.session`. Bản nháp và file đang chọn nằm trong RAM của sidebar.
+
+## Quyền sử dụng và xóa
+
+Chỉ gửi mã nguồn/dữ liệu mà bạn có quyền cung cấp cho provider đã chọn. Với dữ liệu của công ty, trường học hoặc người khác, phải tuân thủ quy định của tổ chức, quyền riêng tư và quyền sở hữu nội dung. Quyền mở notebook trên Google Drive không tự cấp quyền đưa nội dung đó sang mọi dịch vụ AI.
+
+Để xóa lịch sử bridge, dừng bridge và đóng sidebar trước, rồi quản lý các file lịch sử và bản sao trong `.state/`. Giữ riêng cấu hình ghép cặp nếu muốn dùng lại bản cài. Dùng chức năng quản lý dữ liệu của Codex/OpenCode/provider để xử lý bản sao ở các nơi đó. Gỡ extension hoặc gỡ autostart không tự xóa `.state/` hay lịch sử của CLI. Không xóa dữ liệu chẩn đoán đang cần cho kháng nghị trước khi đã lưu bản sao phù hợp.
+
+## Phát hành trên Chrome Web Store
+
+Luồng cài hiện tại là **Load unpacked**. Nếu xuất bản trên Store, nhà phát hành phải bổ sung thông tin liên hệ thật, URL chính sách riêng tư, khai báo dữ liệu trong Developer Dashboard và các disclosure/consent cần thiết trong giao diện. README này không thay thế yêu cầu đó. Việc lưu dữ liệu cục bộ và chuyển dữ liệu cho ứng dụng native không tự chứng nhận toàn bộ quy trình phù hợp với Store.
+
+Nguồn: [Chrome Web Store User Data FAQ](https://developer.chrome.com/docs/webstore/program-policies/user-data-faq), đặc biệt phần dữ liệu người dùng, disclosure và truyền dữ liệu giữa extension với ứng dụng trên cùng máy.

@@ -361,6 +361,122 @@ test('stream bursts render once per frame and final state wins over pending delt
   assert.equal(await page.locator('.message-body').textContent(), 'Final answer');
 });
 
+test('typing updates send eligibility without touching chat tabs or provider controls', async t => {
+  const { page } = await panel(t);
+  const prompt = page.locator('#prompt');
+  const send = page.locator('#send');
+  await page.waitForFunction(() => !document.querySelector('#reload-models').disabled);
+  await page.evaluate(() => {
+    window.controlMutations = 0;
+    const observer = new MutationObserver(records => { window.controlMutations += records.length; });
+    for (const control of document.querySelectorAll('#chat-tabs, #provider-help, [data-provider]')) {
+      observer.observe(control, { attributes: true, childList: true, subtree: true });
+    }
+  });
+  await prompt.fill('  ');
+  assert.equal(await send.isDisabled(), true);
+  await page.keyboard.insertText('tiếng Việt');
+  await prompt.pressSequentially(' 123');
+  assert.equal(await prompt.inputValue(), '  tiếng Việt 123');
+  assert.equal(await send.isEnabled(), true);
+  await prompt.fill('');
+  assert.equal(await send.isDisabled(), true);
+  assert.equal(await page.evaluate(() => window.controlMutations), 0);
+});
+
+test('streamed code is highlighted when its fence closes or the final answer arrives', async t => {
+  const { page, emit, states } = await panel(t, []);
+  const state = states.get(alpha);
+  emit({ type: 'state', session: { ...state, busy: true } });
+  await page.locator('#stop').waitFor({ state: 'visible' });
+  await page.evaluate(() => {
+    const highlight = hljs.highlightElement;
+    window.highlights = 0;
+    hljs.highlightElement = element => { window.highlights++; highlight(element); };
+  });
+  const fence = String.fromCharCode(96).repeat(3);
+  let text = fence + 'python\n';
+  emit({ type: 'delta', id: 'stream', delta: text });
+  await page.locator('.message-body code').waitFor({ state: 'attached' });
+  const prompt = page.locator('#prompt');
+  await prompt.focus();
+  for (const character of 'draft') {
+    const delta = 'print("' + character + '")\n';
+    text += delta;
+    emit({ type: 'delta', id: 'stream', delta });
+    await page.keyboard.insertText(character);
+    await page.waitForFunction(line => document.querySelector('.message-body code').textContent.endsWith(line), delta);
+  }
+  assert.equal(await prompt.inputValue(), 'draft');
+  assert.equal(await page.evaluate(() => window.highlights), 0);
+
+  const tail = fence + '\n\n' + fence + 'python\nprint("final")';
+  text += tail;
+  emit({ type: 'delta', id: 'stream', delta: tail });
+  await page.locator('.message-body code').nth(1).waitFor();
+  assert.equal(await page.evaluate(() => window.highlights), 1);
+  emit({ type: 'state', session: { ...state, messages: [{ id: 'stream', role: 'assistant', text }] } });
+  await page.locator('.message-body code').nth(1).locator('.hljs-string').waitFor();
+  assert.equal(await page.evaluate(() => window.highlights), 2);
+  assert.equal(await prompt.inputValue(), 'draft');
+});
+
+test('Markdown tables render aligned columns and keep fenced or malformed tables as text', async t => {
+  const fence = String.fromCharCode(96).repeat(3);
+  const text = [
+    'Kết quả',
+    'Mục | Trạng thái | Điểm',
+    ':--- | :---: | ---:',
+    '| **Notebook** | `a\\|b` | 10 |',
+    '| <img src=x onerror=alert(1)> |',
+    '| File | OK | 5 | Extra |',
+    '',
+    'Ghi chú sau bảng.',
+    '',
+    '| Sai | Số cột |',
+    '| --- |',
+    '',
+    fence + 'text',
+    '| Dạng thô |',
+    '| --- |',
+    fence,
+  ].join('\n');
+  const { page } = await panel(t, [{ id: 'assistant', role: 'assistant', text }]);
+  const table = page.getByRole('table');
+  assert.deepEqual(await table.getByRole('columnheader').allTextContents(), ['Mục', 'Trạng thái', 'Điểm']);
+  assert.deepEqual(await table.locator('tbody tr').nth(0).locator('td').allTextContents(), ['Notebook', 'a|b', '10']);
+  assert.deepEqual(await table.locator('tbody tr').nth(1).locator('td').allTextContents(), ['<img src=x onerror=alert(1)>', '', '']);
+  assert.deepEqual(await table.locator('tbody tr').nth(2).locator('td').allTextContents(), ['File', 'OK', '5']);
+  assert.deepEqual(await table.getByRole('columnheader').evaluateAll(cells => cells.map(cell => getComputedStyle(cell).textAlign)),
+    ['left', 'center', 'right']);
+  assert.equal(await table.locator('strong').textContent(), 'Notebook');
+  assert.equal(await table.locator('code').textContent(), 'a|b');
+  assert.equal(await table.locator('img').count(), 0);
+  assert.match(await page.locator('.message-body p').last().textContent(), /\| Sai \| Số cột \|/);
+  assert.equal(await page.locator('.code-block code').textContent(), '| Dạng thô |\n| --- |');
+});
+
+test('wide Markdown tables scroll inside the sidebar and retain rows while streaming', async t => {
+  const { page, emit } = await panel(t, []);
+  await page.setViewportSize({ width: 320, height: 820 });
+  const header = '| A | B | C | D | E | F |';
+  const separator = '| --- | --- | --- | --- | --- | --- |';
+  const firstRow = '| 1 | 2 | 3 | 4 | 5 | 6 |';
+  emit({ type: 'delta', id: 'table', delta: [header, separator, firstRow].join('\n') });
+  const region = page.getByRole('region', { name: 'Bảng trong tin nhắn' });
+  await region.waitFor();
+  await region.focus();
+  await page.keyboard.press('ArrowRight');
+  await page.waitForFunction(() => document.querySelector('.message-table').scrollLeft > 0);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  await region.evaluate(element => { window.firstTableRow = element.querySelector('tbody tr'); });
+  emit({ type: 'delta', id: 'table', delta: '\n| 7 | 8 | 9 | 10 | 11 | 12 |' });
+  await region.getByRole('cell', { name: '12', exact: true }).waitFor();
+  assert.deepEqual(await region.evaluate(element => [
+    document.activeElement === element, element.scrollLeft > 0, window.firstTableRow === element.querySelector('tbody tr'),
+  ]), [true, true, true]);
+});
+
 test('draft text and actual File objects survive switching between notebooks', async t => {
   const { page } = await panel(t);
   await page.locator('#prompt').fill('Alpha draft');
@@ -628,6 +744,7 @@ test('chat remains usable in light/dark narrow panels and native editor undo wor
     { id: 'work', role: 'activity', text: '', revision: 1, status: 'completed', startedAt: 1000, endedAt: 2200,
       entries: [{ id: 'read', kind: 'notebook', label: 'Đọc notebook', detail: 'get_cells · cell 0–9', status: 'completed', durationMs: 1200 }] },
     { id: 'assistant', role: 'assistant', text: 'Đã chuẩn bị code phân tích:\n\n' + fence + 'python\nimport pandas as pd\ndata = pd.read_csv("data.csv")\nprint(data.describe())\n' + fence },
+    { id: 'summary', role: 'assistant', text: '| Cột | Số dòng | Trung bình | Nhỏ nhất | Lớn nhất |\n| --- | ---: | ---: | ---: | ---: |\n| Giá | 240 | 34,5 | 9 | 68 |\n| Số lượng | 240 | 3,2 | 1 | 10 |' },
   ]);
   const prompt = page.locator('#prompt');
   await prompt.focus(); await page.keyboard.insertText('native undo');

@@ -23,8 +23,12 @@ test('pairing is scoped to the selected Colab notebook and preserves its URL set
 });
 
 test('execution is gated even when marked read-only; unknown tools are gated', () => {
-  for (const name of ['run_code_cell', 'executeCell', 'get_runtime', 'unknown_tool']) assert.equal(requiresExecution({ name, annotations: { readOnlyHint: true } }), true);
-  for (const name of ['get_cells', 'add_code_cell', 'update_cell']) assert.equal(requiresExecution({ name }), false);
+  for (const name of ['run_code_cell', 'executeCell', 'get_runtime', 'unknown_tool', 'get_python_result', 'create_web_service', 'set_keepalive', 'getCells', 'constructor', '__proto__']) {
+    assert.equal(requiresExecution({ name, annotations: { readOnlyHint: true } }), true, name);
+  }
+  for (const name of ['get_cells', 'list_cells', 'add_code_cell', 'add_text_cell', 'update_cell', 'delete_cell', 'move_cell']) assert.equal(requiresExecution({ name }), false);
+  assert.equal(requiresExecution({}), true);
+  assert.equal(requiresExecution(null), true);
 });
 
 test('two notebook sessions stay isolated and tool calls respect the execution switch', async () => {

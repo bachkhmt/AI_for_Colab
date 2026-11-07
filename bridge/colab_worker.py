@@ -10,8 +10,73 @@ import logging
 import sys
 import webbrowser
 
+import websockets
 from fastmcp import Client, FastMCP
-from colab_mcp.session import ColabSessionProxy
+from colab_mcp import session as colab_session
+from websockets.exceptions import ConnectionClosed
+from websockets.typing import Subprotocol
+
+
+MAX_COLAB_MESSAGE_BYTES = 8 * 1024 * 1024
+
+
+class ColabBrowserDisconnected(Exception):
+    pass
+
+
+class SidebarWebSocketServer(colab_session.ColabWebSocketServer):
+    def __init__(self):
+        super().__init__()
+        self.disconnected = asyncio.Event()
+        self.close_code = None
+
+    async def __aenter__(self):
+        # The pinned Colab server uses the default 1 MiB limit. Plots are
+        # base64-encoded in JSON, so even a single cell can exceed it.
+        self._server = await websockets.serve(
+            self._connection_handler,
+            host=self.host,
+            port=0,
+            subprotocols=[Subprotocol("mcp")],
+            origins=self.allowed_origins,
+            process_request=self._validate_authorization,
+            max_size=MAX_COLAB_MESSAGE_BYTES,
+        )
+        self.port = self._server.sockets[0].getsockname()[1]
+        return self
+
+    async def _read_from_socket(self, websocket):
+        try:
+            await super()._read_from_socket(websocket)
+        except ConnectionClosed as error:
+            self.close_code = error.sent.code if error.sent else websocket.close_code
+
+    async def _connection_handler(self, websocket):
+        if self.connection_lock.locked():
+            return await super()._connection_handler(websocket)
+        try:
+            await super()._connection_handler(websocket)
+        finally:
+            self.disconnected.set()
+
+
+async def wait_for_colab(dispatch, server, timeout):
+    if server.disconnected.is_set():
+        raise ColabBrowserDisconnected
+    operation = asyncio.create_task(dispatch())
+    disconnected = asyncio.create_task(server.disconnected.wait())
+    tasks = (operation, disconnected)
+    try:
+        done, _ = await asyncio.wait(tasks, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
+        if operation in done:
+            return operation.result()
+        if disconnected in done:
+            raise ColabBrowserDisconnected
+        raise TimeoutError
+    finally:
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 def emit(value):
@@ -26,7 +91,10 @@ def open_in_sidebar(url, *args, **kwargs):
 async def main():
     logging.basicConfig(level=logging.ERROR, stream=sys.stderr)
     webbrowser.open_new = open_in_sidebar
-    proxy = ColabSessionProxy()
+    # The upstream proxy has no server factory option. This worker hosts one
+    # proxy per process and reuses upstream authorization and routing.
+    colab_session.ColabWebSocketServer = SidebarWebSocketServer
+    proxy = colab_session.ColabSessionProxy()
     try:
         await proxy.start_proxy_server()
         server = FastMCP(name="ColabSidebar")
@@ -59,8 +127,12 @@ async def main():
                                 result["structuredContent"] = response.structured_content
                             return result
                         raise ValueError(f"Unsupported method: {method}")
-                    result = await asyncio.wait_for(dispatch(), timeout=timeout)
+                    result = await wait_for_colab(dispatch, proxy.wss, timeout)
                     emit({"id": message["id"], "result": result})
+                except ColabBrowserDisconnected:
+                    code = "COLAB_OUTPUT_TOO_LARGE" if proxy.wss.close_code == 1009 else "COLAB_DISCONNECTED"
+                    emit({"id": message["id"], "error": {"code": code, "message": "Colab browser WebSocket closed."}})
+                    break
                 except TimeoutError:
                     emit({"id": message["id"], "error": {"code": "COLAB_TIMEOUT", "message": "Colab operation timed out. Reconnect the notebook; do not automatically repeat edits or execution."}})
                     # A canceled frontend operation may still be running remotely.

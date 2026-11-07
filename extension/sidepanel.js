@@ -19,7 +19,8 @@ let pendingModel;
 let pendingEffort;
 let effortOptions = [];
 const rendered = new Map();
-const renderedText = new WeakMap();
+const renderedWork = new WeakMap();
+const streamingMessages = new WeakSet();
 const drafts = new Map();
 const activeChats = new Map();
 let changingChat = false;
@@ -223,9 +224,20 @@ function bridgeStatus(online) {
   $('bridge-status').lastChild.textContent = online ? 'Local' : 'Offline';
   updateControls();
 }
+function isReady() {
+  return client?.connected && !launcher.paused && !bridgeOperation && !changingChat && notebook && session?.key === notebook.key;
+}
+
+function updateSendButton() {
+  const button = $('send');
+  const disabled = Boolean(!isReady() || sending || modelsLoading || (provider() === 'opencode' && !models.length) ||
+    session?.busy || session?.pendingTools || (!attachments.length && !$('prompt').value.trim()));
+  if (button.disabled !== disabled) button.disabled = disabled;
+}
+
 function updateControls() {
-  const ready = client?.connected && !launcher.paused && !bridgeOperation && !changingChat && notebook && session?.key === notebook.key;
-  $('send').disabled = !ready || sending || modelsLoading || (provider() === 'opencode' && !models.length) || session?.busy || session?.pendingTools || (!$('prompt').value.trim() && !attachments.length);
+  const ready = isReady();
+  updateSendButton();
   $('send').hidden = !!session?.busy;
   $('stop').hidden = !session?.busy;
   $('connect-notebook').disabled = !ready || connecting || session?.busy || session?.pendingTools;
@@ -329,7 +341,7 @@ function renderMessage(message) {
     rendered.set(message.id, container);
     if (message.role === 'activity') {
       renderWorkLog(container, message);
-      renderedText.set(container, message.revision ?? message);
+      renderedWork.set(container, message.revision ?? message);
       return;
     }
     container.setAttribute('aria-label', message.role === 'user' ? 'Tin nhắn của bạn' : 'Phản hồi của trợ lý');
@@ -351,18 +363,15 @@ function renderMessage(message) {
   }
   if (message.role === 'activity') {
     const signature = message.revision ?? message;
-    if (renderedText.get(container) !== signature) {
+    if (renderedWork.get(container) !== signature) {
       renderWorkLog(container, message);
-      renderedText.set(container, signature);
+      renderedWork.set(container, signature);
     }
     return;
   }
   container.classList.toggle('failed', !!message.failed);
   container.querySelector('.message-error').hidden = !message.failed;
-  if (renderedText.get(container) !== message.text) {
-    renderMarkdown(container.querySelector('.message-body'), message.text);
-    renderedText.set(container, message.text);
-  }
+  renderMarkdown(container.querySelector('.message-body'), message.text, { streaming: streamingMessages.has(message) });
 }
 
 function renderSession(next, { prepend = false } = {}) {
@@ -386,8 +395,10 @@ function renderSession(next, { prepend = false } = {}) {
     const overlap = session.messages.findIndex(message => message.id === next.messages[0].id);
     if (overlap > 0) next = { ...next, messages: [...session.messages.slice(0, overlap), ...next.messages].slice(-300), hasMore: session.hasMore };
   }
+  const messagesChanged = !same || next.messages !== session.messages;
   const conversation = $('conversation');
-  const nearBottom = conversation.scrollHeight - conversation.scrollTop - conversation.clientHeight < 90;
+  const nearBottom = messagesChanged && same && !prepend &&
+    conversation.scrollHeight - conversation.scrollTop - conversation.clientHeight < 90;
   if (!same) {
     if (!sameNotebook && next.chatId) restoreDraft(draftKey(next.key, next.chatId));
     if (renderFrame !== undefined) cancelAnimationFrame(renderFrame);
@@ -398,18 +409,20 @@ function renderSession(next, { prepend = false } = {}) {
   if (next.chatId) { $('conversation').setAttribute('role', 'tabpanel'); $('conversation').setAttribute('aria-labelledby', 'chat-tab-' + next.chatId); }
   if (pendingModel === next.model) pendingModel = undefined;
   if (pendingEffort?.model === next.model && pendingEffort?.value === next.effort) pendingEffort = undefined;
-  const ids = new Set(next.messages.map(message => message.id));
-  for (const [id, element] of rendered) if (!ids.has(id)) { element.remove(); rendered.delete(id); }
-  let previous;
-  for (const message of next.messages) {
-    renderMessage(message);
-    const node = rendered.get(message.id);
-    const expected = previous ? previous.nextSibling : $('messages').firstChild;
-    if (node !== expected) $('messages').insertBefore(node, expected);
-    previous = node;
+  if (messagesChanged) {
+    const ids = new Set(next.messages.map(message => message.id));
+    for (const [id, element] of rendered) if (!ids.has(id)) { element.remove(); rendered.delete(id); }
+    let previous;
+    for (const message of next.messages) {
+      renderMessage(message);
+      const node = rendered.get(message.id);
+      const expected = previous ? previous.nextSibling : $('messages').firstChild;
+      if (node !== expected) $('messages').insertBefore(node, expected);
+      previous = node;
+    }
+    $('load-history').hidden = !next.hasMore;
+    $('welcome').hidden = next.messages.length > 0;
   }
-  $('load-history').hidden = !next.hasMore;
-  $('welcome').hidden = next.messages.length > 0;
   $('notebook-title').textContent = next.title.replace(/ - Colab$/, '');
   $('notebook-state').textContent = next.connected ? 'Đã kết nối' : 'Chưa kết nối';
   $('notebook-dot').classList.toggle('online', next.connected);
@@ -418,8 +431,10 @@ function renderSession(next, { prepend = false } = {}) {
   if (!same || modelChanged) updateModelPicker();
   loadProviderMetadata();
   updateControls();
-  if (!next.messages.length) conversation.scrollTop = 0;
-  else if (!prepend && (!same || nearBottom)) conversation.scrollTop = conversation.scrollHeight;
+  if (messagesChanged) {
+    if (!next.messages.length) conversation.scrollTop = 0;
+    else if (!prepend && (!same || nearBottom)) conversation.scrollTop = conversation.scrollHeight;
+  }
 }
 
 async function bindPanelTab() {
@@ -516,6 +531,7 @@ async function connectBridge({ autoStart = true, manual = false } = {}) {
       sessionVersion++;
       let message = session.messages.find(item => item.id === event.id);
       if (!message) { message = { id: event.id, role: 'assistant', text: '' }; session.messages.push(message); }
+      streamingMessages.add(message);
       message.text += event.delta;
       if (session.messages.length > 300) {
         const removed = session.messages.splice(0, session.messages.length - 300);
@@ -602,7 +618,7 @@ $('chat-form').addEventListener('submit', async event => {
     updateControls();
   }
 });
-$('prompt').addEventListener('input', updateControls);
+$('prompt').addEventListener('input', updateSendButton);
 for (const button of document.querySelectorAll('[data-provider]')) button.addEventListener('click', async () => {
   const selected = button.dataset.provider;
   if (selected === provider() || changingChat) return;
@@ -769,8 +785,8 @@ for (const button of document.querySelectorAll('[data-prompt]')) {
     // Insert as a browser edit so Ctrl+Z can bring back the previous draft.
     if (!document.execCommand('insertText', false, button.dataset.prompt)) {
       prompt.setRangeText(button.dataset.prompt, 0, prompt.value.length, 'end');
+      updateSendButton();
     }
-    updateControls();
   });
 }
 chrome.tabs.onUpdated.addListener((tabId, change) => { if (tabId === panelTabId && (change.url || change.title || change.status === 'complete')) return bindPanelTab(); });
