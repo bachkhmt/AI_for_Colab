@@ -1,27 +1,33 @@
 import { EventEmitter } from 'node:events';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:http';
-import { mkdir, access } from 'node:fs/promises';
+import { mkdir, access, readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
 import path from 'node:path';
 import { createOpencodeClient } from '@opencode-ai/sdk/v2';
 import { dynamicTools } from './policy.mjs';
 import { createOpenCodeV2Client } from './opencode-v2-client.mjs';
+import { resolveMacExecutable, macosEnvironment } from './executables.mjs';
 
 const permissions = { '*': 'deny', notebook_colab_list_tools: 'allow', notebook_colab_call_tool: 'allow' };
 const errorText = error => error?.data?.message || error?.message || JSON.stringify(error);
 
 // Resolve npm installations without invoking a shell (.cmd on Windows).
-export async function openCodeCommand() {
+export async function openCodeCommand({ platform = process.platform, env = process.env, home, resolvePackage = name => createRequire(import.meta.url).resolve(name) } = {}) {
+  const childEnv = platform === 'darwin' ? macosEnvironment({ env, home }) : env;
   const identify = async command => {
     const { execFile } = await import('node:child_process');
-    const version = await new Promise(resolve => execFile(command, ['--version'], { windowsHide: true, timeout: 5000 },
+    const version = await new Promise(resolve => execFile(command, ['--version'], { windowsHide: true, timeout: 5000, env: childEnv },
       (error, stdout) => resolve(error ? '' : stdout)));
     return { command, args: [], apiVersion: Number(version.match(/\bv?(\d+)\./)?.[1] || 1) >= 2 ? 2 : 1 };
   };
-  if (process.env.OPENCODE_BINARY) return identify(process.env.OPENCODE_BINARY);
-  if (process.platform === 'win32') {
+  if (env.OPENCODE_BINARY) return identify(env.OPENCODE_BINARY);
+  if (platform === 'darwin') {
+    const command = await resolveMacExecutable('opencode', { env, home });
+    if (path.isAbsolute(command)) return identify(command);
+  }
+  if (platform === 'win32') {
     const { execFile } = await import('node:child_process');
     const paths = await new Promise(resolve => execFile('where.exe', ['opencode'], { windowsHide: true },
       (error, stdout) => resolve(error ? [] : stdout.trim().split(/\r?\n/))));
@@ -39,11 +45,17 @@ export async function openCodeCommand() {
     }
   }
   try {
-    const entry = createRequire(import.meta.url).resolve('@opencode/cli/package.json');
-    return { command: path.join(path.dirname(entry), 'bin/opencode.exe'), args: [], apiVersion: 2 };
+    const entry = resolvePackage('@opencode/cli/package.json');
+    // The package may call its Unix native binary opencode.exe too. Follow its
+    // declared entry instead of inferring the executable's format from a suffix.
+    const metadata = JSON.parse(await readFile(entry, 'utf8'));
+    const bin = typeof metadata.bin === 'string' ? metadata.bin : metadata.bin?.opencode;
+    if (!bin) throw new Error('OpenCode package has no CLI entry');
+    const command = path.resolve(path.dirname(entry), bin);
+    if (await access(command).then(() => true, () => false)) return identify(command);
   } catch { /* Older optional CLI package is still supported. */ }
   try {
-    const entry = createRequire(import.meta.url).resolve('opencode-ai/package.json');
+    const entry = resolvePackage('opencode-ai/package.json');
     return { command: process.execPath, args: [path.join(path.dirname(entry), 'bin/opencode')] };
   } catch { return { command: 'opencode', args: [] }; }
 }

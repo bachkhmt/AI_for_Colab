@@ -3,6 +3,7 @@ import path from 'node:path';
 import { installedExtensionIds, writeNativeInstallation, registerNativeInstallation, unregisterNativeInstallation } from './native-installation.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
+const npm = process.platform === 'win32' ? 'npm.cmd' : 'npm';
 try {
   if (process.argv.includes('--uninstall')) {
     const removed = await unregisterNativeInstallation(path.join(root, '.state/native-host.json'));
@@ -19,11 +20,11 @@ try {
         ids.push((await input.question('Extension ID: ')).trim());
       } finally { input.close(); }
     }
-    if (!ids.length) throw new Error('Chưa tìm thấy tiện ích ở thư mục này. Nạp extension trong Chrome trước, hoặc chạy npm.cmd run install:autostart -- --extension-id <ID trên chrome://extensions>.');
+    if (!ids.length) throw new Error(`Chưa tìm thấy tiện ích ở thư mục này. Nạp extension trong Chrome trước, hoặc chạy ${npm} run install:autostart -- --extension-id <ID trên chrome://extensions>.`);
     const { manifestPath } = await writeNativeInstallation(root, ids);
     await registerNativeInstallation(manifestPath);
-    console.log('Đã cài tự khởi động cho ' + new Set(ids).size + ' ID tiện ích trên tài khoản Windows hiện tại.');
+    console.log('Đã cài tự khởi động cho ' + new Set(ids).size + ' ID tiện ích trên tài khoản ' + (process.platform === 'darwin' ? 'macOS' : 'Windows') + ' hiện tại.');
     console.log('Trong chrome://extensions, Reload Codex for Colab rồi mở sidebar. Không cần mở terminal.');
-    console.log('Không thêm chương trình vào Windows Startup và không cần Administrator.');
+    console.log(process.platform === 'darwin' ? 'Không tạo Login Item/LaunchAgent và không cần sudo.' : 'Không thêm chương trình vào Windows Startup và không cần Administrator.');
   }
 } catch (error) { console.error(error.message); process.exitCode = 1; }

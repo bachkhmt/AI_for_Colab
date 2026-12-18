@@ -1,5 +1,5 @@
 const HOST = 'com.bachkhmt.colab_codex_sidebar';
-const INSTALL_HINT = 'Chưa dùng được bộ tự khởi động. Chạy Install Bridge Autostart.cmd một lần, rồi Reload tiện ích. Bạn vẫn có thể mở Start Codex Sidebar.cmd.';
+const INSTALL_HINT = 'Chưa dùng được bộ tự khởi động. Trên macOS chạy npm run install:autostart; Windows chạy Install Bridge Autostart.cmd. Sau đó Reload tiện ích. Có thể chạy bridge thủ công bằng npm start.';
 
 export class BridgeLauncher {
   constructor({ runtime = globalThis.chrome?.runtime, storage = globalThis.chrome?.storage, onChange = () => {} } = {}) {

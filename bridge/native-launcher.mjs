@@ -4,6 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import path from 'node:path';
 import { acquireProcessLock } from './process-lock.mjs';
 import { probeBridge, bridgeRequest } from './bridge-control.mjs';
+import { macosEnvironment } from './executables.mjs';
 
 export class NativeLauncher {
   constructor(root, { stateDir = path.join(root, '.state'), timeoutMs = 15_000, spawnBridge } = {}) {
@@ -12,7 +13,7 @@ export class NativeLauncher {
   }
   async config() {
     const config = JSON.parse(await readFile(path.join(this.stateDir, 'config.json'), 'utf8'));
-    if (!Number.isInteger(config.port) || config.port < 1 || config.port > 65535 || typeof config.token !== 'string' || !config.token) throw new Error('Cấu hình bridge không hợp lệ. Chạy npm.cmd run setup.');
+    if (!Number.isInteger(config.port) || config.port < 1 || config.port > 65535 || typeof config.token !== 'string' || !config.token) throw new Error('Cấu hình bridge không hợp lệ. Chạy npm run setup (Windows: npm.cmd run setup).');
     return config;
   }
   async launch() {
@@ -22,7 +23,7 @@ export class NativeLauncher {
     try {
       const child = spawn(process.execPath, [path.join(this.root, 'bridge/server.mjs')], {
         cwd: this.root, windowsHide: true, detached: true, stdio: ['ignore', log.fd, log.fd],
-        env: { ...process.env, COLAB_CODEX_STATE_DIR: this.stateDir, COLAB_CODEX_AUTOSTART: '1' },
+        env: { ...(process.platform === 'darwin' ? macosEnvironment() : process.env), COLAB_CODEX_STATE_DIR: this.stateDir, COLAB_CODEX_AUTOSTART: '1' },
       });
       await new Promise((resolve, reject) => { child.once('spawn', resolve); child.once('error', reject); });
       child.unref();

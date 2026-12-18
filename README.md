@@ -2,6 +2,35 @@
 
 Chat với trợ lý AI ngay bên cạnh notebook Google Colab. Sidebar là một tiện ích Chrome kết nối với bridge chạy trên máy bạn để đọc, sửa hoặc chạy cell theo yêu cầu. **Codex vẫn là backend mặc định**, dùng tài khoản ChatGPT đã đăng nhập trong Codex CLI. Bạn có thể chuyển sang **OpenCode** trong bộ chọn model để dùng các model đã cấu hình ở OpenCode.
 
+## Cài đặt và cập nhật trên macOS
+
+Cần **Chrome 116+**, **Node.js 22.13+**, Git, `uvx` và Codex CLI. Nếu đã cài Homebrew, có thể cài Node và uv bằng `brew install node@22 uv`; bảo đảm `node`, `npm`, `git`, `uvx` và `codex` chạy được trong Terminal. Đăng nhập Codex bằng `codex login` nếu chưa đăng nhập. Không dùng các file `.cmd` trên Mac.
+
+Tại thư mục dự án chứa `package.json`, chạy:
+
+```sh
+git pull --ff-only
+npm ci
+npm run setup
+npm start
+```
+
+Nếu bridge đang chạy từ phiên trước, đợi lượt chat kết thúc rồi dùng `npm run restart:bridge` thay cho `npm start`. Nạp thư mục `extension` bằng **Load unpacked** tại `chrome://extensions`; nếu đã nạp, bấm **Reload / Tải lại** sau mỗi lần cập nhật.
+
+Để Chrome tự mở bridge khi bạn mở sidebar, nạp tiện ích trước rồi chạy:
+
+```sh
+npm run install:autostart
+```
+
+Nếu không dò được ID, trong sidebar mở **Thiết lập → Cài tự khởi động lần đầu → Chép lệnh cài đặt**, rồi dán vào Terminal tại thư mục dự án. Tải lại tiện ích sau khi cài. Bộ cài chỉ đăng ký Native Messaging cho tài khoản macOS hiện tại; không cần `sudo`, không tạo Login Item hoặc LaunchAgent. Hỗ trợ Chrome, Chromium và Chrome for Testing với thư mục dữ liệu mặc định. Hồ sơ dùng `--user-data-dir` riêng cần đăng ký host trong `NativeMessagingHosts` của thư mục dữ liệu đó theo tài liệu Chrome.
+
+Chrome mở từ Finder không đọc cấu hình shell. Bộ cài lưu PATH tại lúc cài, thêm thư mục chứa Node, `~/.local/bin`, `~/.cargo/bin`, `~/.opencode/bin`, `~/.npm-global/bin`, `/opt/homebrew/bin` và `/usr/local/bin`. Với CLI ở chỗ khác, đặt `CODEX_BINARY`, `UVX_BINARY` hoặc `OPENCODE_BINARY` thành đường dẫn tuyệt đối trước khi cài lại. Không đặt token/API key vào các biến đường dẫn này. Cài lại khi di chuyển dự án hoặc cập nhật đường dẫn Node/CLI; bộ cài từ chối ghi đè đăng ký đang thuộc checkout khác.
+
+Gỡ tự khởi động bằng `npm run uninstall:autostart`; lịch sử và đăng nhập được giữ lại. Để dừng bridge thủ công, dùng `Ctrl+C` trong Terminal hoặc `node scripts/stop.mjs`.
+
+OpenCode là tùy chọn: trên Mac dùng `npm install -g @opencode/cli`, rồi `opencode auth login`. Các lệnh `npm.cmd` trong phần hướng dẫn Windows bên dưới tương ứng với `npm` trên macOS. Xem [chi tiết tự khởi động](docs/autostart.md), [dữ liệu được xử lý](docs/privacy.md) và [giới hạn Colab/Chrome](docs/terms-review.md).
+
 Đây là tiện ích độc lập, không do Google hoặc OpenAI phát hành hay bảo chứng. Bản hiện tại dành cho sử dụng cục bộ với tài khoản riêng của từng người. Không cung cấp runtime Colab hoặc tài khoản AI của bạn cho người khác qua bridge. Cơ chế đăng nhập Codex app-server hiện tại không dành cho dịch vụ thương mại hoặc hosted; xem [tài liệu OpenAI](https://learn.chatgpt.com/docs/app-server#auth-endpoints) trước khi thay đổi mô hình sử dụng.
 
 **Trước khi kết nối:** nội dung notebook mà agent đọc, output được yêu cầu, tin nhắn và file đính kèm có thể được gửi đến nhà cung cấp model đã chọn. Lịch sử còn được lưu trên máy bởi bridge và CLI. Chỉ sử dụng dữ liệu bạn có quyền chia sẻ. Đọc [luồng dữ liệu và lưu trữ](docs/privacy.md), [giới hạn sử dụng và kết quả rà soát](docs/terms-review.md), cùng [thông tin thư viện](THIRD_PARTY_NOTICES.md). Rà soát mã nguồn không bảo đảm mọi tác vụ đều hợp lệ hoặc tài khoản sẽ không bị hạn chế.
@@ -139,6 +168,8 @@ Bộ cài dùng Native Messaging của Chrome, đăng ký trong tài khoản Win
 - Nếu công cụ hoặc kết nối báo rõ tài khoản bị Colab chặn vì chính sách, bridge ngắt worker, tắt quyền chạy cell và chặn các lần gọi tiếp theo của notebook đó trong phiên bridge. Xem thông báo của Google và dùng quy trình kháng nghị khi cần; chỉ bấm **Kết nối notebook** để kiểm tra lại sau khi quyền truy cập được khôi phục. Không dùng tính năng kết nối lại, tài khoản khác hoặc runtime khác để vượt lệnh chặn. Nếu cảnh báo chỉ xuất hiện trong giao diện Colab, bridge có thể không nhận được lý do và chỉ báo timeout.
 - Dấu **+** ở đầu sidebar mở một **tab chat mới**, bắt đầu ngữ cảnh mới và giữ lại chat cũ. Bấm **Chat 1**, **Chat 2**… dưới phần kết nối để chuyển qua lại. Mỗi notebook có các tab riêng; lịch sử, model/effort và tab đang chọn được lưu trên máy đang chạy bridge. Chat đang có trước khi cập nhật trở thành **Chat 1**.
 - Các tab dùng chung notebook và kết nối MCP. Chờ lượt trả lời/kết nối hoàn tất hoặc bấm **Dừng** trước khi đổi tab. Mỗi lần đổi tab, **Cho phép chạy cell** tắt lại. Chưa có thao tác xóa tab; chat cũ tiếp tục được giữ.
+- Bấm biểu tượng thư mục ở đầu sidebar và dán đường dẫn tuyệt đối của dự án. Các chat Codex gần đây trong thư mục tự xuất hiện trong danh sách chọn: chat đang mở hoặc đã ẩn trong sidebar được mở lại đúng tab của nó, còn chat từ Codex app/CLI được chép văn bản người dùng và trợ lý từ tối đa 12 lượt đã hoàn tất. Chọn **Chat mới trong dự án** rồi bấm **Mở** để tạo tab Codex với thư mục đó làm `cwd`. Tab đang trống được dùng lại thay vì mở thêm tab. Tên thư mục xuất hiện dưới các tab chat.
+- Trong chat dự án, Codex có thể đọc file văn bản UTF-8 tối đa 64 KiB trong thư mục đã chọn. Dùng **Kết nối notebook** để cấp ngữ cảnh notebook qua MCP. [Dữ liệu chat dự án](docs/privacy.md#chat-codex-trong-dự-án).
 - Khi đọc tổng quan, Codex bắt đầu với tối đa 10 cell, chưa lấy output, rồi đọc tiếp khi cần. Output dài hoặc hình ảnh có thể làm phản hồi lớn, chỉ yêu cầu output của những cell cần xem.
 - `get_cells` có tối đa 90 giây để đọc cell và output. Khi xem ảnh hoặc biểu đồ lớn, chat lấy output từng cell. Nếu vẫn hết thời gian chờ, bấm **Kết nối notebook** rồi yêu cầu đọc lại cell cần xem. Thao tác sửa hoặc chạy bị timeout có thể đã hoàn tất trên Colab. Hãy kiểm tra notebook trước khi lặp lại.
 - Kết nối Colab MCP nhận tối đa 8 MiB cho mỗi phản hồi, tính cả ảnh mã hóa và JSON. Nếu sidebar báo output quá lớn, hãy kết nối lại rồi dùng ảnh có độ phân giải thấp hơn hoặc đính kèm ảnh trực tiếp trong chat.

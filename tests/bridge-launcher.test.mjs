@@ -64,8 +64,8 @@ test('installer discovers only this checkout and writes an explicit origin allow
   await writeFile(path.join(profile, 'Secure Preferences'), JSON.stringify({ extensions: { settings: {
     [ours]: { path: extension }, [other]: { path: path.join(root, 'other-extension') }, invalid: { path: extension },
   } } }));
-  assert.deepEqual(await installedExtensionIds(extension, { localAppData: root }), [ours]);
-  const { manifest, manifestPath } = await writeNativeInstallation(root, [ours, ours]);
+  assert.deepEqual(await installedExtensionIds(extension, { localAppData: root, platform: 'win32' }), [ours]);
+  const { manifest, manifestPath } = await writeNativeInstallation(root, [ours, ours], { platform: 'win32' });
   assert.deepEqual(manifest.allowed_origins, [`chrome-extension://${ours}/`]);
   assert.equal(JSON.parse(await readFile(manifestPath)).type, 'stdio');
   const wrapper = await readFile(manifest.path, 'utf8');
@@ -74,20 +74,20 @@ test('installer discovers only this checkout and writes an explicit origin allow
   await assert.rejects(writeNativeInstallation(root, ['*']), /Extension ID/);
 });
 
-test('Windows registration stays per-user and uninstall leaves a different checkout untouched', { skip: process.platform !== 'win32' }, async () => {
+test('Windows registration stays per-user and uninstall leaves a different checkout untouched', async () => {
   const calls = [], target = 'C:\\Colab\\.state\\native-host.json';
-  await registerNativeInstallation(target, { run: async (command, args, options) => {
+  await registerNativeInstallation(target, { platform: 'win32', run: async (command, args, options) => {
     calls.push(args); assert.equal(command, 'reg.exe'); assert.equal(options.windowsHide, true);
     assert.match(args[1], /^HKCU\\Software\\Google\\Chrome\\NativeMessagingHosts\\/);
   } });
   assert.equal(calls.filter(args => args[0] === 'ADD').length, 2);
   const removed = [];
-  assert.equal(await unregisterNativeInstallation(target, { run: async (_, args) => {
+  assert.equal(await unregisterNativeInstallation(target, { platform: 'win32', run: async (_, args) => {
     if (args[0] === 'QUERY') return { stdout: ' (Default)    REG_SZ    C:\\Other\\.state\\native-host.json\r\n' };
     removed.push(args);
   } }), false);
   assert.equal(removed.length, 0);
-  assert.equal(await unregisterNativeInstallation(target, { run: async (_, args) => {
+  assert.equal(await unregisterNativeInstallation(target, { platform: 'win32', run: async (_, args) => {
     if (args[0] === 'QUERY') return { stdout: ' (Default)    REG_SZ    ' + target + '\r\n' };
     removed.push(args);
   } }), true);

@@ -78,7 +78,7 @@ wss.on('connection', (ws, request) => {
         if (method !== 'auth' || !validToken(params.token)) { ws.close(1008, 'Invalid pairing key'); return; }
         clearTimeout(timer); client.authenticated = true; client.workDelta = params.capabilities?.workDelta === true;
         client.chatTabs = params.capabilities?.chatTabs === true;
-        send(ws, { id, result: { version: '0.1.0', attachments: true, workDelta: true, chatTabs: true, providers: true, bridgeControl: true, managed } }); return;
+        send(ws, { id, result: { version: '0.1.0', attachments: true, workDelta: true, chatTabs: true, projectChats: 2, chatClose: true, providers: true, bridgeControl: true, managed } }); return;
       }
       let result;
       if (method === 'bridge/status') {
@@ -116,7 +116,7 @@ wss.on('connection', (ws, request) => {
         if (!session) throw new Error('Chọn notebook trước.');
         if (!session.messages || session.loading) throw new Error('Đang tải lịch sử notebook. Chờ một chút rồi thử lại.');
         service.checkChat(session, params);
-        if (session.chatTabs.length > 1 && ['send', 'connect', 'interrupt', 'execution', 'reset', 'chat/new', 'chat/select', 'provider/select'].includes(method) &&
+        if (session.chatTabs.length > 1 && ['send', 'connect', 'interrupt', 'execution', 'reset', 'chat/new', 'chat/select', 'chat/close', 'project/open', 'provider/select'].includes(method) &&
             (!client.chatTabs || params.chatId === undefined || params.chatGeneration === undefined)) {
           throw new Error('Tải lại tiện ích để thao tác đúng tab chat hiện tại.');
         }
@@ -131,6 +131,19 @@ wss.on('connection', (ws, request) => {
         else if (method === 'reset') result = await service.reset(session);
         else if (method === 'chat/new') result = await service.createChat(session);
         else if (method === 'chat/select') result = await service.selectChat(session, params.targetChatId);
+        else if (method === 'chat/close') result = await service.closeChat(session, params.targetChatId);
+        else if (method === 'project/list' || method === 'project/open') {
+          const binding = client.bindGeneration;
+          const checkBinding = () => {
+            if (!client.chatTabs || client.session !== session || client.bindGeneration !== binding || ws.readyState !== WebSocket.OPEN ||
+                params.notebookKey !== session.key || params.chatId !== session.chatId || params.chatGeneration !== session.chatGeneration) {
+              throw new Error('Notebook hoặc tab chat đã thay đổi. Mở lại mục dự án rồi thử lại.');
+            }
+          };
+          checkBinding();
+          result = method === 'project/list' ? await service.listProjectChats(session, params, checkBinding)
+            : await service.openProjectChat(session, params, checkBinding);
+        }
         else if (method === 'provider/select') {
           if (!client.chatTabs) throw new Error('Tải lại tiện ích để chuyển nhà cung cấp.');
           result = await service.selectProvider(session, params.provider);

@@ -14,7 +14,7 @@ const messages = count => Array.from({ length: count }, (_, index) => ({
   id: String(index), role: index % 2 ? 'assistant' : 'user', text: 'Message ' + index,
 }));
 
-async function panel(t, history = messages(2), { offline = false, autoStart = true, paused = false, legacyPause = false, nativeError, providers = false } = {}) {
+async function panel(t, history = messages(2), { offline = false, autoStart = true, paused = false, legacyPause = false, nativeError, providers = false, projectChats = false, chatClose = true } = {}) {
   const page = await browser.newPage({ viewport: { width: 390, height: 820 } });
   page.setDefaultTimeout(3000);
   t.after(() => page.close());
@@ -100,7 +100,7 @@ async function panel(t, history = messages(2), { offline = false, autoStart = tr
         return;
       }
       let result = {
-        auth: { attachments: true, bridgeControl: true, chatTabs: true, providers, managed: true }, account: { loggedIn: true },
+        auth: { attachments: true, bridgeControl: true, chatTabs: true, projectChats: projectChats ? 2 : false, chatClose, providers, managed: true }, account: { loggedIn: true },
         bind: state, models: [{ model: 'model', displayName: 'Test model' }], connect: {}, send: {},
       }[method];
       if (method === 'status') { const { messages, hasMore, ...status } = state; result = status; }
@@ -124,6 +124,46 @@ async function panel(t, history = messages(2), { offline = false, autoStart = tr
     setAvailable: value => { available = value; }, disconnect: () => socket.close({ code: 1011, reason: 'Fixture crash' }),
     emit: event => socket.send(JSON.stringify({ event: { key: alpha, ...event } })) };
 }
+
+test('project folder controls list chats automatically and open the selected source', async t => {
+  const { page, handlers, requests } = await panel(t, [], { projectChats: true });
+  handlers.set('project/list', async params => params.directory === '/repo' ? { result: { projectDir: '/repo', chats: [
+    { id: 'source', title: 'Original Codex chat' },
+    { id: 'bound', title: 'Sidebar chat', tabId: 'main', tabTitle: 'Chat 1' },
+    { id: 'hidden-one', title: 'Hidden chat', hidden: true, tabId: 'hidden', tabTitle: 'Chat 2' },
+  ] } } : { error: { message: 'Không mở được thư mục dự án' } });
+  handlers.set('project/open', async (params, current) => {
+    const chatId = params.sourceThreadId ? 'project' : 'project-fresh';
+    Object.assign(current, { projectDir: params.directory, chatId, chatGeneration: current.chatGeneration + 1, threadId: null,
+      messages: params.sourceThreadId ? [{ id: 'imported', role: 'assistant', text: 'Previous project context', imported: true }] : [],
+      chatTabs: [...current.chatTabs.filter(tab => tab.id !== chatId), { id: chatId, title: 'Chat 2' }] });
+    return { result: current };
+  });
+  await page.getByRole('button', { name: 'Chat Codex theo thư mục dự án' }).click();
+  await page.getByLabel('Đường dẫn thư mục dự án').fill('wrong');
+  await page.waitForTimeout(600);
+  assert.equal(requests.some(request => request.method === 'project/list'), false, 'no automatic list for a relative path');
+  await page.getByLabel('Đường dẫn thư mục dự án').fill('/wrong');
+  await page.getByText('Không mở được thư mục dự án').waitFor();
+  await page.getByLabel('Đường dẫn thư mục dự án').fill('/repo');
+  await page.getByRole('option', { name: 'Original Codex chat' }).waitFor({ state: 'attached' });
+  await page.getByRole('option', { name: 'Sidebar chat · đang mở ở Chat 1' }).waitFor({ state: 'attached' });
+  await page.getByRole('option', { name: 'Hidden chat · đã ẩn' }).waitFor({ state: 'attached' });
+  await page.locator('#project-source').selectOption('source');
+  await page.getByRole('button', { name: 'Mở', exact: true }).click();
+  await page.getByText('Previous project context').waitFor();
+  assert.equal(await page.locator('#project-current').textContent(), '/repo');
+  assert.equal(await page.locator('#project-panel').isVisible(), false);
+  assert.deepEqual(requests.find(request => request.method === 'project/open').params,
+    { notebookKey: alpha, directory: '/repo', sourceThreadId: 'source', chatId: 'main', chatGeneration: 0 });
+  requests.length = 0;
+  await page.getByRole('button', { name: 'Chat Codex theo thư mục dự án' }).click();
+  await page.getByLabel('Đường dẫn thư mục dự án').fill('/repo');
+  await page.getByRole('option', { name: 'Original Codex chat' }).waitFor({ state: 'attached' });
+  await page.getByRole('button', { name: 'Mở', exact: true }).click();
+  await page.waitForFunction(() => document.querySelector('#project-panel').hidden);
+  assert.equal(requests.find(request => request.method === 'project/open').params.sourceThreadId, undefined, 'empty source opens a fresh project chat');
+});
 
 test('opening a new Chrome tab keeps the sidebar bound to its notebook', async t => {
   const { page, requests } = await panel(t);
@@ -806,6 +846,22 @@ test('missing native helper shows installation guidance and rejected Stop restor
   assert.equal(await page.locator('#stop-bridge').isEnabled(), true);
 });
 
+test('installation command copied from sidebar matches macOS and Windows', async t => {
+  const { page } = await panel(t, []);
+  await page.evaluate(() => {
+    window.copiedCommands = [];
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async text => window.copiedCommands.push(text) } });
+    chrome.runtime.getPlatformInfo = async () => ({ os: 'mac' });
+  });
+  await page.locator('#settings-toggle').click();
+  await page.locator('.bridge-install summary').click();
+  await page.locator('#copy-install').click();
+  assert.deepEqual(await page.evaluate(() => window.copiedCommands), ['npm run install:autostart -- --extension-id ' + 'a'.repeat(32)]);
+  await page.evaluate(() => { chrome.runtime.getPlatformInfo = async () => ({ os: 'win' }); });
+  await page.locator('#copy-install').click();
+  assert.equal((await page.evaluate(() => window.copiedCommands)).at(-1), 'npm.cmd run install:autostart -- --extension-id ' + 'a'.repeat(32));
+});
+
 test('legacy maintenance stop does not prevent autostart on the next sidebar open', async t => {
   const { page, nativeRequests } = await panel(t, [], { offline: true, legacyPause: true });
   assert.equal(nativeRequests.length, 1);
@@ -836,4 +892,44 @@ test('turning autostart on resumes an explicitly stopped offline bridge', async 
   await page.waitForFunction(() => document.querySelector('#bridge-status').textContent === 'Local');
   assert.equal(nativeRequests.length, 1);
   assert.equal(await page.evaluate(() => window.sessionPreferences.bridgeStopped), false);
+});
+
+test('close buttons and the Delete key hide tabs with the right confirmations', async t => {
+  const app = await panel(t); const { page, handlers, states, requests } = app;
+  chatHandlers(app);
+  handlers.set('chat/close', params => {
+    const current = states.get(alpha);
+    const next = { ...current, chatTabs: current.chatTabs.filter(tab => tab.id !== params.targetChatId), chatGeneration: current.chatGeneration + 1 };
+    states.set(alpha, next); return { result: next };
+  });
+  const dialogs = [];
+  page.on('dialog', dialog => { dialogs.push(dialog.message()); dialog.accept(); });
+  await page.getByRole('button', { name: 'Tạo chat mới', exact: true }).click();
+  await page.getByRole('tab', { name: 'Chat 2', exact: true }).waitFor();
+  await page.getByRole('tab', { name: 'Chat 1', exact: true }).focus();
+  await page.keyboard.press('Delete');
+  await page.waitForFunction(() => !document.querySelector('[data-chat-id="main"]'));
+  assert.deepEqual(dialogs, ['Ẩn "Chat 1" khỏi sidebar? Lịch sử trên máy vẫn được giữ.']);
+  assert.equal(requests.find(request => request.method === 'chat/close').params.targetChatId, 'main');
+  await page.getByRole('tab', { name: 'Chat 2', exact: true }).hover();
+  await page.getByRole('button', { name: 'Ẩn Chat 2' }).click();
+  await page.waitForFunction(() => !document.querySelector('[data-chat-id="second"]'));
+  assert.equal(dialogs.length, 1, 'an active blank tab hides without confirmation');
+  assert.equal(requests.filter(request => request.method === 'chat/close').length, 2);
+});
+
+test('close controls are hidden when the bridge lacks chat close support', async t => {
+  const { page } = await panel(t, messages(2), { chatClose: false });
+  assert.equal(await page.locator('.chat-tab-close:visible').count(), 0);
+  assert.equal(await page.getByRole('tab', { name: 'Chat 1', exact: true }).count(), 1);
+});
+
+test('the new chat button is disabled while the active tab is blank', async t => {
+  const { page, states, emit } = await panel(t);
+  assert.equal(await page.locator('#new-chat').isEnabled(), true);
+  emit({ type: 'state', session: { ...states.get(alpha), threadId: null, messages: [], hasMore: false } });
+  await page.waitForFunction(() => document.querySelector('#new-chat').disabled);
+  assert.equal(await page.locator('#new-chat').getAttribute('title'), 'Tab hiện tại đang trống');
+  emit({ type: 'state', session: { ...states.get(alpha), threadId: alpha } });
+  await page.waitForFunction(() => !document.querySelector('#new-chat').disabled);
 });

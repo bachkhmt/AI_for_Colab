@@ -113,23 +113,55 @@ svg {
   scrollbar-width: thin;
   border-bottom: 1px solid var(--border);
 }
-.chat-tabs button {
+.chat-tab {
+  display: flex;
   flex: none;
-  max-width: 160px;
+  align-items: center;
+  min-width: 0;
+  max-width: 176px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+}
+.chat-tab:has([role="tab"][aria-selected="true"]) { border-color: var(--border); background: var(--surface); }
+.chat-tab [role="tab"] {
+  flex: 1;
+  min-width: 0;
   min-height: 30px;
-  padding: 4px 12px;
+  padding: 4px 2px 4px 12px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  border: 1px solid transparent;
+  border: 0;
   border-radius: 7px;
   background: transparent;
   color: var(--muted);
   font-size: 12px;
 }
-.chat-tabs button:hover:not(:disabled) { background: var(--surface); color: var(--ink); }
-.chat-tabs button[aria-selected="true"] { border-color: var(--border); background: var(--surface); color: var(--ink); }
-.chat-tabs button:disabled { cursor: default; }
+.chat-tab [role="tab"]:hover:not(:disabled) { background: var(--surface); color: var(--ink); }
+.chat-tab [role="tab"][aria-selected="true"] { color: var(--ink); }
+.chat-tab [role="tab"]:disabled { cursor: default; }
+.chat-tab-close {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin-right: 4px;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 14px;
+  line-height: 1;
+  visibility: hidden;
+}
+.chat-tab-close:hover:not(:disabled) { background: var(--hover); color: var(--ink); }
+.chat-tab:has([role="tab"][aria-selected="true"]) .chat-tab-close,
+.chat-tab:hover .chat-tab-close,
+.chat-tab:focus-within .chat-tab-close { visibility: visible; }
+@media (hover: none) {
+  .chat-tab-close { visibility: visible; }
+}
+.chat-tab-close[hidden] { display: none; }
 
 .icon-button, .send-button {
   width: 32px;
@@ -168,6 +200,46 @@ svg {
 .bridge-install { margin-block: 10px 12px; font-size: 12px; }
 .bridge-install summary { cursor: pointer; color: var(--muted); }
 .bridge-install[open] summary { color: var(--ink); }
+
+.project-scope {
+  display: flex;
+  flex: none;
+  align-items: baseline;
+  gap: 8px;
+  margin: 0;
+  padding: 6px var(--gutter);
+  border-bottom: 1px solid var(--border);
+  font-size: 12px;
+}
+.project-scope > span { flex: none; }
+.project-scope code {
+  display: -webkit-box;
+  min-width: 0;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+.project-panel { display: grid; gap: 8px; min-width: 0; }
+.project-panel {
+  flex: none;
+  max-height: 38vh;
+  overflow: auto;
+  padding: 10px var(--gutter);
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+}
+.project-panel input, .project-panel select {
+  min-width: 0;
+  width: 100%;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--ink);
+  font: inherit;
+}
+.project-panel p { margin: 0; font-size: 12px; color: var(--muted); }
 
 .chat-sheet {
   flex: 1;

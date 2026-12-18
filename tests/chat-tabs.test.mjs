@@ -194,3 +194,103 @@ test('interrupting the model cannot switch chats while an old notebook tool is s
   assert.equal(session.pendingTools, 0);
   assert.equal((await service.createChat(session)).chatTabs.length, 2);
 });
+
+test('creating from a blank tab reuses it in place without archiving the blank', async t => {
+  const { service, session, stateDir } = await fixture(t);
+  const first = await service.createChat(session);
+  assert.equal(first.chatTabs.length, 2);
+  const blankId = first.chatId;
+  const blankTitle = first.chatTabs.at(-1).title;
+  const reused = await service.createChat(session);
+  assert.equal(reused.chatTabs.length, 2, 'no extra tab while the current tab is blank');
+  assert.notEqual(reused.chatId, blankId, 'the reused tab receives a fresh id');
+  assert.equal(reused.chatTabs.at(-1).title, blankTitle);
+  assert.equal(session.nextChatNumber, 3, 'reusing a blank tab does not consume a chat number');
+  const { readdir } = await import('node:fs/promises');
+  const { createHash } = await import('node:crypto');
+  const digest = text => createHash('sha256').update(text).digest('hex');
+  const archives = await readdir(path.join(stateDir, 'chats', digest(url))).catch(() => []);
+  assert.equal(archives.some(file => file === digest(blankId) + '.json'), false, 'discarded blank chat must not be archived');
+});
+
+test('hiding an inactive tab keeps its archive and persists hiddenChatTabs across restart', async t => {
+  const { service, session, stateDir, codex } = await fixture(t);
+  const oldId = service.snapshot(session).chatId;
+  const created = await service.createChat(session);
+  session.messages.push({ id: 'kept', role: 'user', text: 'Archived content' });
+  await service.save(session);
+  const hidden = await service.closeChat(session, oldId);
+  assert.equal(hidden.chatId, created.chatId, 'hiding an inactive tab does not switch the active chat');
+  assert.equal(hidden.chatTabs.length, 1);
+  assert.equal(hidden.hiddenChatTabs.length, 1);
+  assert.equal(hidden.hiddenChatTabs[0].id, oldId);
+  assert.equal(hidden.hiddenChatTabs[0].threadId, 'old-thread');
+  assert.deepEqual((await service.store.readChat(url, oldId)).messages, originalMessages, 'archive file must stay');
+  assert.equal(session.threadId, created.threadId);
+  assert.equal(session.resumed, false);
+  await service.save(session); await service.close();
+  const restored = new SidebarService('/unused', { stateDir, codex });
+  t.after(() => restored.close());
+  await restored.load();
+  const active = await restored.open({ url });
+  assert.equal(active.hiddenChatTabs.length, 1);
+  assert.equal(active.hiddenChatTabs[0].threadId, 'old-thread');
+  assert.equal(active.hiddenChatTabs[0].id, oldId);
+});
+
+test('hiding the active tab switches to its neighbour and archives the outgoing chat', async t => {
+  const { service, session } = await fixture(t);
+  const oldId = service.snapshot(session).chatId;
+  const created = await service.createChat(session);
+  await service.selectChat(session, oldId);
+  const hidden = await service.closeChat(session, oldId);
+  assert.equal(hidden.chatId, created.chatId, 'right neighbour becomes active');
+  assert.equal(hidden.chatTabs.length, 1);
+  assert.deepEqual((await service.store.readChat(url, oldId)).messages, originalMessages);
+  assert.equal(hidden.hiddenChatTabs.at(-1).threadId, 'old-thread');
+  assert.equal(session.resumed, false);
+});
+
+test('hiding the only non-blank tab replaces it with a fresh blank tab', async t => {
+  const { service, session } = await fixture(t);
+  const oldId = session.chatId;
+  const nextNumber = session.nextChatNumber;
+  const result = await service.closeChat(session, oldId);
+  assert.equal(result.chatTabs.length, 1);
+  assert.notEqual(result.chatId, oldId);
+  assert.equal(result.chatTabs[0].title, 'Chat ' + nextNumber);
+  assert.equal(session.nextChatNumber, nextNumber + 1);
+  assert.deepEqual(result.messages, []);
+  assert.equal(result.threadId, null);
+  assert.equal(result.hiddenChatTabs.at(-1).id, oldId);
+  const same = await service.closeChat(session, result.chatId);
+  assert.equal(same.chatId, result.chatId, 'hiding the only blank tab is a no-op');
+  assert.equal(same.hiddenChatTabs.length, 1);
+});
+
+test('hiding is blocked while busy and stale generations are rejected', async t => {
+  const { service, session } = await fixture(t);
+  const oldId = session.chatId;
+  await service.createChat(session);
+  session.busy = true;
+  await assert.rejects(service.closeChat(session, oldId), /Chờ|Dừng/i);
+  session.busy = false;
+  const before = service.snapshot(session);
+  await service.closeChat(session, oldId);
+  assert.throws(() => service.checkChat(session, { chatId: before.chatId, chatGeneration: before.chatGeneration }), /thay đổi|chat/i);
+});
+
+test('hiding an active blank tab neither records a hidden entry nor archives it', async t => {
+  const { service, session, stateDir } = await fixture(t);
+  const oldId = session.chatId;
+  const blank = await service.createChat(session);
+  const result = await service.closeChat(session, blank.chatId);
+  assert.equal(result.chatId, oldId);
+  assert.equal(result.chatTabs.length, 1);
+  assert.deepEqual(result.hiddenChatTabs, [], 'a blank tab has nothing to reopen');
+  const { readdir } = await import('node:fs/promises');
+  const { createHash } = await import('node:crypto');
+  const digest = text => createHash('sha256').update(text).digest('hex');
+  const archives = await readdir(path.join(stateDir, 'chats', digest(url))).catch(() => []);
+  assert.equal(archives.includes(digest(blank.chatId) + '.json'), false, 'blank chat must not be archived');
+});

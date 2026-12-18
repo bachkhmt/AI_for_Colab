@@ -3,6 +3,9 @@ const MAX_ENTRIES = 100;
 export function describeTool(tool, argumentsValue) {
   let args = argumentsValue;
   try { if (typeof args === 'string') args = JSON.parse(args); } catch { args = null; }
+  if (tool === 'project_list_files' || tool === 'project_read_file') {
+    return { kind: 'file', label: tool === 'project_list_files' ? 'Liệt kê file dự án' : 'Đọc file dự án', detail: String(args?.path || '').slice(0, 240) };
+  }
   const name = tool === 'colab_list_tools' ? tool : String(args?.name || tool).slice(0, 80);
   const labels = {
     colab_list_tools: 'Đọc danh sách công cụ', get_cells: 'Đọc notebook', list_cells: 'Đọc notebook',

@@ -20,6 +20,18 @@ Bridge tự mở tự dừng sau khoảng 2 phút không có sidebar, không có
 
 ## Cài đặt và gỡ
 
+### macOS
+
+Sau khi nạp extension vào Chrome, chạy `npm run install:autostart` trong Terminal tại thư mục dự án, rồi Reload tiện ích. Nếu không dò được ID, dùng lệnh có ID từ nút **Chép lệnh cài đặt** trong sidebar. Bộ cài tạo `.state/native-host.sh` có quyền `0700`, dùng Node và script host theo đường dẫn tuyệt đối, giữ nguyên đối số của Chrome. PATH lúc cài và các biến đường dẫn CLI tùy chỉnh được lưu trong wrapper với trích dẫn shell; không chạy cấu hình shell hay nhận câu lệnh từ web page.
+
+Đăng ký bằng liên kết tới `.state/native-host.json` trong `~/Library/Application Support/Google/Chrome/NativeMessagingHosts/`, cùng vị trí tương ứng của Chromium và Google/ChromeForTesting. Không cần `sudo`, không tạo Login Item/LaunchAgent, không tự mở bridge khi đăng nhập máy. Chỉ hỗ trợ các thư mục dữ liệu mặc định; `--user-data-dir` tùy chỉnh cần đăng ký theo [vị trí host của Chrome](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging#native-messaging-host-location).
+
+`npm run uninstall:autostart` chỉ gỡ liên kết còn trỏ đúng bản cài này, hoặc manifest JSON thông thường có đúng tên/type host và đường dẫn wrapper của checkout này. File/liên kết của checkout hay installer khác được giữ nguyên; bộ cài từ chối ghi đè chúng. Khi cài lại, manifest thông thường có đúng wrapper và danh sách origin được giữ nguyên. Nếu ID đã đổi, gỡ đăng ký của checkout này trước rồi cài lại. Đường dẫn trên Mac được so sánh phân biệt hoa/thường để không nhầm hai checkout trên volume phân biệt hoa/thường. Cài lại khi di chuyển dự án, Node hoặc CLI. Các vị trí CLI và cách chỉ định `CODEX_BINARY`/`UVX_BINARY`/`OPENCODE_BINARY` được mô tả trong README.
+
+Trên Mac, thay các lệnh `npm.cmd` bên dưới bằng `npm`; dùng `npm run restart:bridge` khi cập nhật. Native host chạy với quyền tài khoản macOS hiện tại. Các giới hạn origin/action, xác thực, vòng đời bridge và quyền chạy cell áp dụng giống Windows.
+
+### Windows
+
 `Install Bridge Autostart.cmd` hoặc `npm.cmd run install:autostart` tạo hai file riêng trên máy:
 
 - `.state/native-host.cmd`: chạy đúng Node hiện tại và đúng `bridge/native-host.mjs` của thư mục dự án.

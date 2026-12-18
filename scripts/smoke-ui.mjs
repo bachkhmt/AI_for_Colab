@@ -110,7 +110,7 @@ try {
   await panel.getByRole('button', { name: 'Tạo chat mới', exact: true }).click();
   await panel.getByRole('tab', { name: 'Chat 2', exact: true }).waitFor();
   assert.equal(await panel.locator('.message').count(), 0);
-  await panel.locator(`[data-chat-id="${activeChat}"]`).click();
+  await panel.locator(`[role="tab"][data-chat-id="${activeChat}"]`).click();
   await panel.waitForFunction(expected => document.querySelector('#messages').textContent === expected, originalText);
   await panel.reload();
   await panel.getByRole('tab', { name: 'Chat 2', exact: true }).waitFor();

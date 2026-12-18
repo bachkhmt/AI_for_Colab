@@ -13,6 +13,7 @@
       <h1 id="notebook-title">Mở một notebook Colab</h1>
     </div>
     <div class="top-actions">
+      <button id="project-toggle" class="icon-button" title="Chat Codex theo thư mục dự án" aria-label="Chat Codex theo thư mục dự án" aria-controls="project-panel" aria-expanded="false" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></button>
       <button id="new-chat" class="icon-button" title="Chat mới" aria-label="Tạo chat mới"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
       <button id="settings-toggle" class="icon-button" title="Thiết lập" aria-label="Thiết lập" aria-controls="settings" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h4m4 0h8M4 17h9m4 0h3"/><circle cx="10" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></svg></button>
     </div>
@@ -22,6 +23,18 @@
     </div>
   </header>
   <nav id="chat-tabs" class="chat-tabs" role="tablist" aria-label="Các chat của notebook" hidden></nav>
+  <p id="project-scope" class="project-scope" hidden><span>Dự án</span><code id="project-current"></code></p>
+  <form id="project-panel" class="project-panel" hidden>
+    <label for="project-path">Đường dẫn thư mục dự án</label>
+    <input id="project-path" type="text" spellcheck="false" autocomplete="off" maxlength="4096" placeholder="/Users/ban/Projects/ten-du-an" required aria-describedby="project-help">
+    <label for="project-source">Chat trong thư mục</label>
+    <select id="project-source"><option value="">Chat mới trong dự án</option></select>
+    <div class="bridge-actions">
+      <button id="project-open" type="submit" class="secondary">Mở</button>
+    </div>
+    <p id="project-help">Chat mở trong sidebar sẽ được mở lại; chat từ Codex app/CLI sẽ chép ngữ cảnh gần đây sang chat này.</p>
+    <p id="project-status" role="status" hidden></p>
+  </form>
   <section id="settings" class="settings" hidden>
     <strong>Kết nối trên máy bạn</strong>
     <label class="bridge-preference execution-control">
@@ -37,7 +50,7 @@
     <p id="bridge-help" role="status">Bridge dùng phiên đăng nhập Codex trên máy này. Khi không còn sidebar và tác vụ, bridge tự mở sẽ dừng sau 2 phút.</p>
     <details class="bridge-install">
       <summary>Cài tự khởi động lần đầu</summary>
-      <p>Chạy <code>Install Bridge Autostart.cmd</code> trong thư mục dự án, rồi tải lại tiện ích. Hoặc chép lệnh để chạy trong PowerShell tại thư mục đó.</p>
+      <p>Chép lệnh và chạy tại thư mục dự án trong Terminal (macOS) hoặc PowerShell (Windows), rồi tải lại tiện ích. Trên Windows cũng có thể mở <code>Install Bridge Autostart.cmd</code>.</p>
       <button id="copy-install" class="secondary">Chép lệnh cài đặt</button>
     </details>
     <button id="colab-permissions" class="secondary">Quyền kết nối Colab</button>
@@ -48,6 +61,7 @@
       <section id="welcome" class="welcome">
         <h2>Hỏi về notebook</h2>
         <p>Chọn một gợi ý hoặc nhập câu hỏi bên dưới.</p>
+        <p>Nội dung chat, file đính kèm và cell được đọc sẽ gửi tới nhà cung cấp AI bạn chọn. Lịch sử chat được lưu trên máy này. Chỉ gửi dữ liệu bạn có quyền chia sẻ.</p>
         <div class="suggestions">
           <button data-prompt="Đọc notebook hiện tại và tóm tắt luồng xử lý. Chưa chạy cell nào.">Tóm tắt notebook</button>
           <button data-prompt="Đọc notebook và tìm các lỗi tiềm ẩn. Đề xuất cách sửa, chưa thay đổi hay chạy cell nào.">Tìm lỗi trong code</button>

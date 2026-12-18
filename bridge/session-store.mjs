@@ -2,8 +2,9 @@ import { createHash } from 'node:crypto';
 import { readFile, writeFile, mkdir, rename } from 'node:fs/promises';
 import path from 'node:path';
 
-const metadata = ({ key, title, threadId, model, effort, provider, chatId, chatTabs, nextChatNumber }) =>
-  ({ key, title, threadId, model, effort, ...(provider ? { provider } : {}), ...(chatId ? { chatId, chatTabs, nextChatNumber } : {}) });
+const metadata = ({ key, title, threadId, model, effort, provider, projectDir, chatId, chatTabs, nextChatNumber, hiddenChatTabs }) =>
+  ({ key, title, threadId, model, effort, ...(provider ? { provider } : {}), ...(projectDir ? { projectDir } : {}),
+    ...(chatId ? { chatId, chatTabs, nextChatNumber } : {}), ...(hiddenChatTabs?.length ? { hiddenChatTabs } : {}) });
 const digest = text => createHash('sha256').update(text).digest('hex');
 const serialize = entry => JSON.stringify({ ...metadata(entry), messages: entry.messages.slice(-300) });
 
@@ -71,11 +72,13 @@ export class SessionStore {
     if (entry.key !== key || entry.chatId !== chatId || !Array.isArray(entry.messages)) throw new Error('Lịch sử chat không hợp lệ.');
     return entry;
   }
-  commitChat(current, candidate) {
+  commitChat(current, candidate, checkBinding, { archive = true } = {}) {
     const previous = serialize(current), next = JSON.parse(serialize(candidate));
     return this.enqueue(async () => {
+      checkBinding?.();
       // Never discard the outgoing conversation before the next active chat is durable.
-      await this.atomicWrite(this.chatFile(current.key, current.chatId), previous);
+      if (archive) await this.atomicWrite(this.chatFile(current.key, current.chatId), previous);
+      checkBinding?.();
       try { await this.writeEntries([next]); }
       catch (error) {
         try {

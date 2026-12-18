@@ -2,6 +2,18 @@
 
 Ngày rà soát: **05/11/2026**, theo múi giờ Asia/Bangkok. Phạm vi là mã nguồn trong repository, cấu hình phát hành hiện tại và tài liệu chính thức được dẫn dưới đây. Đây là đánh giá dựa trên bằng chứng, không phải chứng nhận rằng dự án đáp ứng mọi điều khoản, hợp đồng hoặc luật áp dụng.
 
+## Bổ sung macOS và chính sách Google — 07/11/2026
+
+Đã đối chiếu lại [FAQ Colab](https://research.google.com/colaboratory/faq.html#limitations-and-restrictions), [điều khoản bổ sung Colab](https://research.google.com/colaboratory/tos_v5.html), [repository MCP của Google](https://github.com/googlecolab/colab-mcp), [Native Messaging](https://developer.chrome.com/docs/extensions/develop/concepts/native-messaging), [User Data FAQ](https://developer.chrome.com/docs/webstore/program-policies/user-data-faq) và [yêu cầu Manifest V3](https://developer.chrome.com/docs/webstore/program-policies/mv3-requirements). Các nhận xét Codex/provider phía dưới giữ ngày rà soát ban đầu; đợt bổ sung này tập trung macOS, Colab và Chrome.
+
+- macOS dùng host Native Messaging cục bộ với đường dẫn tuyệt đối, wrapper thực thi cố định và allowlist ID chính xác; không nâng quyền, không thêm dịch vụ đăng nhập, không chỉnh chính sách bảo vệ Chrome hay tự cấp quyền mạng cục bộ của Colab. Người dùng vẫn phải chấp thuận hộp thoại kết nối/quyền do Colab/Chrome yêu cầu.
+- Tiện ích dùng Manifest V3, mã JavaScript đóng gói tại chỗ, CSP `script-src 'self'`, không tải script thực thi từ model/CDN, không `eval` phản hồi, không chèn code vào trang Colab. Code notebook được thực hiện qua MCP cục bộ theo thao tác của người dùng; không thực thi trong ngữ cảnh extension.
+- Quyền hiện có phục vụ sidebar, lưu tùy chọn, thao tác tab Colab và Native Messaging; phạm vi host chỉ Colab và loopback. Không thêm `debugger`, `cookies`, `scripting`, quyền đọc mọi website hoặc cơ chế tắt bảo mật trình duyệt. Thông báo trong màn hình bắt đầu nêu rõ dữ liệu gửi tới provider AI và lịch sử lưu trên máy.
+- Giữ nguyên chặn thực thi mặc định, danh sách công cụ tài liệu chính xác, dừng worker sau lỗi chính sách đã nhận diện và không tự chạy lại thao tác timeout. Không có cơ chế giữ runtime Colab sống bằng hoạt động giả. MCP chính thức không miễn hạn chế runtime, tài khoản, hạn mức hoặc quyền dữ liệu.
+- Việc chạy trực tiếp wrapper và kiểm thử mô phỏng không chứng minh mọi notebook sẽ tuân thủ chính sách. Phát hành Chrome Web Store vẫn cần URL chính sách riêng tư, liên hệ thật, khai báo dữ liệu và disclosure/consent phù hợp cách phân phối; chưa có phê duyệt Store trong phạm vi này.
+
+Kiểm chứng trên macOS ngày 07/11: `npm test` đạt **145/145**, không bỏ qua test; gồm wrapper native thật với PATH tối thiểu, đường dẫn đặc biệt, allowlist và vòng đời bridge trong bản cài tạm. Windows được kiểm tra bằng mock, chưa chạy trên máy Windows thật. `npm ci` báo 0 lỗ hổng đã biết; ZIP được giải nén và kiểm tra đủ helper/tài liệu/license, không chứa pairing key thực tế, lịch sử hoặc metadata macOS. Rà soát diff độc lập đã hoàn tất sau khi sửa tính di động của fixture kiểm thử. Không chạy cell Colab hoặc gửi prompt tới model thật.
+
 ## Kết quả
 
 Chưa tìm thấy tính năng mặc định có mục đích né giới hạn, chia sẻ tài khoản, bán lại runtime, mở SSH/remote desktop hoặc chạy hosting trên máy Colab. Việc tích hợp agent cục bộ với notebook có cơ sở chính thức: Google công bố Colab MCP để agent tạo, sửa và thực thi cell. Công bố đó không miễn trừ hạn chế sử dụng của Colab. [Google Developers Blog, 17/03/2026](https://developers.googleblog.com/announcing-the-colab-mcp-server-connect-any-ai-agent-to-google-colab/).
@@ -10,7 +22,7 @@ Chưa tìm thấy tính năng mặc định có mục đích né giới hạn, c
 
 ## Điều khoản Colab
 
-[Điều khoản bổ sung Colab](https://research.google.com/colaboratory/tos_v5.html) đưa FAQ vào chính sách sử dụng, cấm chia sẻ tài khoản, truy cập không được Google cho phép và cung cấp quyền truy cập Colab trực tiếp/gián tiếp cho bên thứ ba. Luồng hiện tại là mỗi người chạy bridge và dùng tài khoản riêng; chia sẻ notebook không đồng nghĩa với chia sẻ tài khoản hay runtime. Không biến bridge thành dịch vụ trung gian dùng tài khoản của một người để chạy job cho khách hàng.
+Đối chiếu lại ngày 24/11/2026. Điều khoản bổ sung Colab hiện hành có ngày sửa đổi 13/08/2026. Điều khoản áp dụng các hạn chế trong FAQ và cấm chia sẻ quyền truy cập tài khoản, truy cập ngoài phương thức Google cho phép, hoặc cung cấp quyền truy cập Colab trực tiếp hay gián tiếp cho bên thứ ba. Bản phát hành này dành cho từng người cài bridge trên máy của mình và kết nối notebook bằng tài khoản của mình. [Điều khoản bổ sung Colab](https://research.google.com/colaboratory/intl/vi/tos_v6.html).
 
 [FAQ Colab](https://research.google.com/colaboratory/faq.html#limitations-and-restrictions) phân biệt các hoạt động bị cấm trên mọi managed runtime với các hạn chế bổ sung khi miễn phí/không có compute units dương. Số dư units không miễn các lệnh cấm chung. FAQ không giải thích chính xác ranh giới giữa MCP chính thức và mọi trường hợp thay thế giao diện notebook; không thể suy luận một ngoại lệ bao quát cho mọi workflow từ sự tồn tại của MCP.
 
@@ -51,7 +63,7 @@ Một giới hạn cụ thể đã xác minh: Claude qua OpenCode nên dùng API
 
 [Tài liệu dữ liệu](privacy.md) mô tả notebook/output/tệp đính kèm đi vào ngữ cảnh model, lưu trữ bridge/CLI và việc file JSON của bridge chưa mã hóa ở tầng ứng dụng. Không hứa dữ liệu chỉ ở máy, không lưu giữ hoặc không dùng để huấn luyện. Cần quyền của chủ dữ liệu và phải tuân thủ chính sách tổ chức khi gửi nội dung sang provider AI.
 
-Luồng phát hành hiện tại là Load unpacked, chưa có bằng chứng về một listing Chrome Web Store. Nếu đưa lên Store, cần hoàn thành chính sách riêng tư, thông tin liên hệ thật, khai báo dữ liệu, disclosure/consent và kiểm tra quyền tối thiểu theo [User Data FAQ](https://developer.chrome.com/docs/webstore/program-policies/user-data-faq). Tài liệu trong repository không tự đáp ứng mọi yêu cầu công bố hay consent trong giao diện. Loopback không mã hóa giữa extension và native app trên cùng máy có ngoại lệ được FAQ mô tả; điều này không miễn các yêu cầu khác.
+ZIP phát hành chứa mã nguồn để người dùng chạy `npm run setup` và cài extension bằng **Load unpacked**. Lệnh setup tạo pairing key riêng cho từng máy và ghi `extension/local-config.js` vào bản cài cục bộ. Để chuẩn bị bản Chrome Web Store, cần ghép cặp từ bản tiện ích đã cài, đặt `manifest.json` ở gốc ZIP, công bố URL chính sách riêng tư và hoàn thành các khai báo dữ liệu, quyền và sự đồng ý theo luồng phân phối. [Hướng dẫn chuẩn bị tiện ích](https://developer.chrome.com/docs/webstore/prepare) · [User Data FAQ](https://developer.chrome.com/docs/webstore/program-policies/user-data-faq).
 
 README bổ sung thông tin đây là tiện ích độc lập. Không dùng logo Google/OpenAI hay ngụ ý được bảo chứng. Tên sản phẩm chứa nhãn hiệu vẫn cần được chủ dự án xem xét theo cách quảng bá/phân phối thực tế; lời miễn trừ không tự cấp quyền nhãn hiệu. [OpenAI Brand Guidelines](https://openai.com/brand/).
 

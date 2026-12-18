@@ -1,6 +1,6 @@
 # Dữ liệu khi sử dụng sidebar
 
-Ngày đối chiếu mã nguồn: 05/11/2026. Tài liệu này mô tả bản cài cục bộ hiện tại; không phải xác nhận phê duyệt của Google, OpenAI, tổ chức quản lý tài khoản hoặc Chrome Web Store.
+Ngày đối chiếu mã nguồn ban đầu: 05/11/2026; bổ sung macOS ngày 07/11/2026. Tài liệu này mô tả bản cài cục bộ hiện tại; không phải xác nhận phê duyệt của Google, OpenAI, tổ chức quản lý tài khoản hoặc Chrome Web Store.
 
 ## Dữ liệu đi đâu
 
@@ -17,13 +17,20 @@ Mã bridge/extension hiện tại không có endpoint telemetry của tác giả
 
 File được xử lý trong RAM/worker, không có bước lưu nguyên bản file đính kèm xuống đĩa trong mã bridge. Lịch sử bridge vẫn lưu tên và dung lượng file. CLI và provider có thể lưu ngữ cảnh đã nhận, bao gồm ảnh hoặc nội dung trích xuất; bộ nhớ ảo, crash dump và công cụ sao lưu của hệ điều hành nằm ngoài kiểm soát của bridge.
 
+## Chat Codex trong dự án
+
+Đường dẫn thư mục được lưu cùng tab chat. Công cụ của sidebar có thể liệt kê và đọc file văn bản trong thư mục đó. Nội dung file Codex đọc được có thể đi vào ngữ cảnh model. Dữ liệu riêng của bridge và các đích liên kết nằm ngoài thư mục đã chọn bị chặn. Không nhận thư mục gốc `/`, thư mục home hoặc thư mục cha của home làm dự án. File có khả năng chứa bí mật (`.env`, `*.env` và biến thể trừ đuôi `.example`/`.sample`/`.template`, `.envrc`, khóa `*.pem`/`*.key`/`*.p12`/`*.pfx`/`*.jks`/`*.keystore`/`*.ppk`/`id_rsa*`/`id_dsa*`/`id_ed25519*`/`id_ecdsa*`, `*.tfvars`, `secrets.*`/`credentials.*` dạng cấu hình, `service-account*.json`, `.netrc`, `.npmrc`, `.pypirc`, `.git-credentials`, `.pgpass`, `.htpasswd`, nội dung trong `.ssh`/`.aws`/`.gnupg`/`.codex`/`.kube`/`.docker`/`.azure`/`.gcloud`/`.config/gh`/`.config/gcloud`/`.config/op`) bị từ chối đọc; liệt kê tên file vẫn hoạt động.
+
+Khi bạn chọn một chat Codex đã có, sidebar lưu bản sao của văn bản gần đây từ tối đa 12 lượt hoàn tất, tối đa 48.000 ký tự. File đính kèm, output công cụ và lượt đang chạy được bỏ qua. Bản sao được đưa vào ngữ cảnh khi bạn gửi tin nhắn đầu tiên trong tab mới.
+
 ## Dữ liệu trên máy
 
-- `.state/sessions/`, `.state/chats/`, danh mục và bản sao lịch sử cũ lưu nội dung chat, lựa chọn model, liên kết notebook và thông tin phiên. Bridge giữ tối đa 300 mục lịch sử cho mỗi chat, nhưng chat cũ và bản sao không có lịch tự hết hạn.
+- `.state/sessions/`, `.state/chats/`, danh mục và bản sao lịch sử cũ lưu nội dung chat, lựa chọn model, liên kết notebook và thông tin phiên. Ẩn một tab chat chỉ xóa tab khỏi sidebar; file lịch sử trên máy và thread Codex vẫn được giữ. Bridge giữ tối đa 300 mục lịch sử cho mỗi chat, nhưng chat cũ và bản sao không có lịch tự hết hạn.
 - `.state/bridge.log` và `.previous` có log khởi động/lỗi. Thông báo lỗi từ tiến trình phụ có thể chứa dữ liệu; kiểm tra và che thông tin trước khi chia sẻ log.
 - Codex và OpenCode có kho lịch sử, cấu hình, thông tin xác thực và log riêng. Xóa lịch sử bridge không xóa các kho này hay dữ liệu tại provider.
 - Pairing key nằm trong `.state/config.json` và `extension/local-config.js`. Phiên Google nằm trong trình duyệt; bridge không có chức năng xuất cookie Google. Cài tự khởi động đọc metadata extension trong Chrome để tìm ID, không lấy cookie đăng nhập.
-- Các file lịch sử của bridge là JSON, không được bridge mã hóa ở tầng ứng dụng. Quyền truy cập và mã hóa ổ đĩa do Windows/người quản trị quản lý; không coi `.gitignore` là biện pháp bảo vệ khỏi người có quyền đọc máy.
+- Các file lịch sử của bridge là JSON, không được bridge mã hóa ở tầng ứng dụng. Quyền truy cập và mã hóa ổ đĩa do hệ điều hành/người quản trị quản lý; không coi `.gitignore` là biện pháp bảo vệ khỏi người có quyền đọc máy.
+- Trên macOS, bộ cài tạo wrapper chứa PATH lúc cài và các biến đường dẫn `CODEX_BINARY`, `UVX_BINARY`, `OPENCODE_BINARY` nếu được đặt. Đây là đường dẫn công cụ, không phải nơi lưu token. Đăng ký Native Messaging trong thư mục Library của tài khoản hiện tại; không sửa cookie hoặc đăng nhập Google. Không chia sẻ wrapper nếu các đường dẫn trong đó chứa thông tin riêng.
 - Tùy chọn tự khởi động lưu trong `chrome.storage.local`; trạng thái dừng tạm dùng `chrome.storage.session`. Bản nháp và file đang chọn nằm trong RAM của sidebar.
 
 ## Quyền sử dụng và xóa

@@ -24,6 +24,7 @@ const streamingMessages = new WeakSet();
 const drafts = new Map();
 const activeChats = new Map();
 let changingChat = false;
+let projectLookup;
 let sessionConnection;
 const pendingRenders = new Set();
 const workRefreshes = new Map();
@@ -241,11 +242,15 @@ function updateControls() {
   $('send').hidden = !!session?.busy;
   $('stop').hidden = !session?.busy;
   $('connect-notebook').disabled = !ready || connecting || session?.busy || session?.pendingTools;
-  $('new-chat').disabled = !ready || sending || connecting || session?.busy || session?.pendingTools || !client?.supportsChatTabs;
-  $('new-chat').title = client?.connected && !client.supportsChatTabs ? 'Khởi động lại bridge để dùng nhiều tab chat' : 'Mở tab chat mới';
+  const blankActive = Boolean(session) && !session.messages?.length && !session.threadId;
+  $('new-chat').disabled = !ready || sending || connecting || session?.busy || session?.pendingTools || !client?.supportsChatTabs || blankActive;
+  $('new-chat').title = client?.connected && !client.supportsChatTabs ? 'Khởi động lại bridge để dùng nhiều tab chat'
+    : blankActive ? 'Tab hiện tại đang trống' : 'Mở tab chat mới';
+  updateProjectControls(ready);
   renderChatTabs($('chat-tabs'), client?.supportsChatTabs ? session : null, {
     disabled: !ready || sending || connecting || session?.busy || session?.pendingTools,
     onSelect: id => { if (id !== session?.chatId) changeChat('chat/select', id); },
+    onClose: client?.supportsChatClose ? closeChat : undefined,
   });
   $('attach').disabled = sending;
   for (const button of document.querySelectorAll('[data-provider]')) {
@@ -269,6 +274,33 @@ function updateControls() {
   $('stop-bridge').textContent = bridgeOperation === 'stopping' ? 'Đang dừng…' : 'Dừng bridge';
   $('stop-bridge').title = client?.connected && !client.supportsControl ? 'Khởi động lại bridge bằng bản mới để dùng nút này'
     : session?.busy || connecting || sending ? 'Chờ tác vụ hiện tại hoàn tất trước khi dừng bridge' : 'Dừng bridge cho mọi sidebar trên máy này';
+}
+
+function updateProjectControls(ready = isReady()) {
+  $('project-toggle').hidden = !client?.supportsProjectChats;
+  const disabled = !ready || sending || connecting || session?.busy || session?.pendingTools;
+  $('project-toggle').disabled = disabled;
+  $('project-path').disabled = disabled;
+  $('project-source').disabled = disabled;
+  $('project-open').disabled = disabled || !$('project-path').value.trim();
+}
+
+function projectStatus(text = '') {
+  $('project-status').textContent = text;
+  $('project-status').hidden = !text;
+}
+
+function clearProjectLookup() {
+  projectLookup = undefined;
+  clearTimeout(projectListTimer);
+  $('project-source').replaceChildren(new Option('Chat mới trong dự án', ''));
+  projectStatus();
+}
+
+function showProjectPanel(open) {
+  $('project-panel').hidden = !open;
+  $('project-toggle').setAttribute('aria-expanded', String(open));
+  if (!open) clearProjectLookup();
 }
 
 function fileChip(file) {
@@ -400,12 +432,17 @@ function renderSession(next, { prepend = false } = {}) {
   const nearBottom = messagesChanged && same && !prepend &&
     conversation.scrollHeight - conversation.scrollTop - conversation.clientHeight < 90;
   if (!same) {
+    showProjectPanel(false);
+    $('project-path').value = next.projectDir || '';
     if (!sameNotebook && next.chatId) restoreDraft(draftKey(next.key, next.chatId));
     if (renderFrame !== undefined) cancelAnimationFrame(renderFrame);
     renderFrame = undefined; pendingRenders.clear();
     rendered.clear(); $('messages').replaceChildren();
   }
   session = next;
+  $('project-scope').hidden = !next.projectDir;
+  $('project-current').textContent = next.projectDir || '';
+  $('project-current').title = next.projectDir || '';
   if (next.chatId) { $('conversation').setAttribute('role', 'tabpanel'); $('conversation').setAttribute('aria-labelledby', 'chat-tab-' + next.chatId); }
   if (pendingModel === next.model) pendingModel = undefined;
   if (pendingEffort?.model === next.model && pendingEffort?.value === next.effort) pendingEffort = undefined;
@@ -447,6 +484,11 @@ async function bindPanelTab() {
     saveDraft(draftKey(previousKey));
   }
   if (previousKey !== key) {
+    showProjectPanel(false);
+    $('project-path').value = '';
+    $('project-scope').hidden = true;
+    $('project-current').textContent = '';
+    $('project-current').title = '';
     if (renderFrame !== undefined) cancelAnimationFrame(renderFrame);
     renderFrame = undefined;
     pendingRenders.clear();
@@ -719,14 +761,15 @@ $('connect-notebook').addEventListener('click', async () => {
   finally { connecting = false; updateControls(); }
 });
 $('stop').addEventListener('click', async () => { try { await requestChat('interrupt'); } catch (err) { error(err.message); } });
-async function changeChat(method, targetChatId) {
+async function changeChat(method, targetChatId, params = {}) {
   const connection = client, key = notebook?.key;
   const restoreFocus = $('chat-tabs').contains(document.activeElement);
   changingChat = true; updateControls();
   try {
-    const next = await requestChat(method, { targetChatId });
+    const next = await requestChat(method, { targetChatId, ...params });
     if (client !== connection || notebook?.key !== key) return;
     renderSession(next); activity('Sẵn sàng');
+    return next;
   } catch (err) { if (client === connection && notebook?.key === key) error(err.message); }
   finally {
     changingChat = false; updateControls();
@@ -736,6 +779,65 @@ async function changeChat(method, targetChatId) {
   }
 }
 $('new-chat').addEventListener('click', () => changeChat('chat/new'));
+async function closeChat(id) {
+  const tab = session?.chatTabs.find(item => item.id === id);
+  if (!tab) return;
+  const activeBlank = id === session.chatId && !session.messages.length && !session.threadId;
+  if (!activeBlank && !confirm(`Ẩn "${tab.title}" khỏi sidebar? Lịch sử trên máy vẫn được giữ.`)) return;
+  await changeChat('chat/close', id);
+}
+$('project-toggle').addEventListener('click', () => {
+  const open = $('project-panel').hidden;
+  showProjectPanel(open);
+  updateProjectControls();
+  if (open) { $('project-path').focus(); if ($('project-path').value.trim()) listProjectChats(); }
+});
+let projectListTimer;
+$('project-path').addEventListener('input', () => {
+  clearProjectLookup();
+  updateProjectControls();
+  const trimmed = $('project-path').value.trim();
+  if (!trimmed.startsWith('/') && !trimmed.startsWith('~/') && !/^[A-Za-z]:[\\/]/.test(trimmed)) return;
+  projectListTimer = setTimeout(listProjectChats, 400);
+});
+async function listProjectChats() {
+  if (!isReady() || changingChat) return;
+  const connection = client, lookup = projectLookup = {};
+  projectStatus('Đang tìm chat Codex…');
+  updateProjectControls();
+  try {
+    const { projectDir, chats } = await requestChat('project/list', { notebookKey: notebook.key, directory: $('project-path').value });
+    if (lookup !== projectLookup || connection !== client) return;
+    if (document.activeElement !== $('project-path')) $('project-path').value = projectDir;
+    const selected = $('project-source').value;
+    $('project-source').replaceChildren(new Option('Chat mới trong dự án', ''));
+    for (const chat of chats) {
+      const label = chat.title + (chat.hidden ? ' · đã ẩn' : chat.tabId ? ` · đang mở ở ${chat.tabTitle}` : '');
+      $('project-source').add(new Option(label, chat.id));
+    }
+    if (chats.some(chat => chat.id === selected)) $('project-source').value = selected;
+    projectStatus(chats.length ? '' : 'Chưa tìm thấy chat Codex trong thư mục này.');
+  } catch (err) {
+    if (lookup === projectLookup && connection === client) projectStatus(err.message);
+  } finally {
+    if (lookup === projectLookup) projectLookup = undefined;
+    updateProjectControls();
+  }
+}
+async function openProjectChat() {
+  if (!isReady() || changingChat) return;
+  const notebookKey = notebook.key;
+  const directory = $('project-path').value;
+  const sourceThreadId = $('project-source').value || undefined;
+  $('error').hidden = true;
+  projectStatus(sourceThreadId ? 'Đang mở chat…' : 'Đang tạo chat dự án…');
+  const next = await changeChat('project/open', undefined, { notebookKey, directory, ...(sourceThreadId ? { sourceThreadId } : {}) });
+  if (next) {
+    if (sourceThreadId && next.messages?.some(message => message.imported)) activity(`Đã chép ${next.messages.length} tin nhắn gần đây từ chat Codex.`);
+    $('prompt').focus();
+  } else if (notebook?.key === notebookKey) projectStatus();
+}
+$('project-panel').addEventListener('submit', event => { event.preventDefault(); openProjectChat(); });
 $('allow-execution').addEventListener('change', async () => { try { await requestChat('execution', { enabled: $('allow-execution').checked }); } catch (err) { $('allow-execution').checked = !!session?.allowExecution; error(err.message); } });
 $('settings-toggle').addEventListener('click', () => {
   const settings = $('settings');
@@ -771,7 +873,9 @@ $('copy-install').addEventListener('click', async () => {
   try {
     const id = chrome.runtime.id;
     if (!/^[a-p]{32}$/.test(id || '')) throw new Error('Mở sidebar từ tiện ích đã cài trong Chrome để chép lệnh.');
-    await navigator.clipboard.writeText('npm.cmd run install:autostart -- --extension-id ' + id);
+    const platform = await chrome.runtime.getPlatformInfo();
+    const npm = platform.os === 'win' ? 'npm.cmd' : 'npm';
+    await navigator.clipboard.writeText(npm + ' run install:autostart -- --extension-id ' + id);
     $('copy-install').textContent = 'Đã chép lệnh';
   } catch (err) { error(err.message); }
 });

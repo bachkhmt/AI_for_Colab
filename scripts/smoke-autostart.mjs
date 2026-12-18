@@ -4,7 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { chromium } from 'playwright';
-import { probeBridge, bridgeRequest } from '../bridge/bridge-control.mjs';
+import { probeBridge, bridgeRequest, NATIVE_HOST } from '../bridge/bridge-control.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const config = JSON.parse(await readFile(path.join(root, '.state/config.json'), 'utf8'));
@@ -19,6 +19,13 @@ try {
   const worker = context.serviceWorkers()[0] || await context.waitForEvent('serviceworker');
   const id = new URL(worker.url()).hostname;
   console.log('Installed extension ID:', id);
+  if (process.platform === 'darwin') {
+    // A profile with its own user data directory reads native hosts only from that directory.
+    const installed = JSON.parse(await readFile(path.join(root, '.state/native-host.json'), 'utf8'));
+    const hosts = path.join(directory, 'profile/NativeMessagingHosts');
+    await mkdir(hosts, { recursive: true });
+    await writeFile(path.join(hosts, NATIVE_HOST + '.json'), JSON.stringify({ ...installed, allowed_origins: [`chrome-extension://${id}/`] }));
+  }
   assert.equal(await probeBridge(config, root), null, 'starting Chrome alone must not launch bridge');
   const panel = await context.newPage(); panel.setDefaultTimeout(25000);
   await panel.goto(`chrome-extension://${id}/sidepanel.html`);
@@ -80,7 +87,7 @@ try {
   await writeFile(path.join(root, 'test-results/autostart-preview.html'), preview);
   await third.locator('#stop-bridge').click();
   await third.waitForFunction(() => document.querySelector('#bridge-status').textContent === 'Offline');
-  console.log('PASS: Real Chromium -> native Windows host -> hidden bridge, single instance, automatic maintenance recovery, shared toggle, global Stop, paused reopen, and explicit restart. No notebook was bound or cell executed.');
+  console.log('PASS: Real Chromium -> native host -> hidden bridge, single instance, automatic maintenance recovery, shared toggle, global Stop, paused reopen, and explicit restart. No notebook was bound or cell executed.');
 } finally {
   await context?.close();
   const current = await probeBridge(config, root).catch(() => null);

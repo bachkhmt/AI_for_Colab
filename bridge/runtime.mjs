@@ -13,8 +13,24 @@ import { describeTool, describeItem, startWork, finishWork, finishTurnWork } fro
 import { SessionStore } from './session-store.mjs';
 import { OpenCodeRuntime } from './opencode-runtime.mjs';
 import { createHash } from 'node:crypto';
+import { resolveMacExecutable } from './executables.mjs';
+import { checkProjectDirectory, listProjectChats, projectCodexConfig, projectDirectory, projectTools, readProjectTool, readProjectTranscript } from './project-chat.mjs';
 
 export const COLAB_PACKAGE = 'git+https://github.com/googlecolab/colab-mcp@b9ab3899e0f1fa493390b1fd6d54aa2e464ecdf1';
+// These native wheels failed to load on macOS arm64 with Python 3.14.
+const COLAB_MAC_ARM_DEPENDENCIES = [
+  '--with', 'pydantic-core!=2.50.5',
+  '--with', 'charset-normalizer!=3.5.3',
+  '--with', 'pyyaml!=6.0.4',
+  '--with', 'cffi!=2.1.1',
+];
+// Gatekeeper re-checks native libraries in every new uv environment launched under Chrome.
+// A fixed resolution keeps reusing the approved environment instead of rebuilding on each release.
+const COLAB_MAC_EXCLUDE_NEWER = '2026-12-18T00:00:00Z';
+export function colabWorkerArguments(root, { platform = process.platform, arch = process.arch } = {}) {
+  const pinned = platform === 'darwin' ? ['--exclude-newer', COLAB_MAC_EXCLUDE_NEWER, ...(arch === 'arm64' ? COLAB_MAC_ARM_DEPENDENCIES : [])] : [];
+  return ['--from', COLAB_PACKAGE, ...pinned, 'python', path.join(root, 'bridge/colab_worker.py')];
+}
 const RECONNECT_MESSAGE = 'Kết nối notebook đã ngắt hoặc hết thời gian chờ. Bấm "Kết nối notebook" trong sidebar. Không tự thử lại công cụ. Nếu vừa sửa hoặc chạy cell, thao tác có thể đã hoàn tất; hãy kiểm tra trạng thái trước khi lặp lại.';
 const isColabDisconnect = error => ['COLAB_TIMEOUT', 'RPC_TIMEOUT', 'COLAB_DISCONNECTED', 'COLAB_OUTPUT_TOO_LARGE'].includes(error?.code);
 const HISTORY_LIMIT = 300;
@@ -50,6 +66,7 @@ function getCellsContent(result) {
 export async function findExecutable(name) {
   if (name === 'codex' && process.env.CODEX_BINARY) return process.env.CODEX_BINARY;
   if (name === 'uvx' && process.env.UVX_BINARY) return process.env.UVX_BINARY;
+  if (process.platform === 'darwin') return resolveMacExecutable(name);
   if (process.platform === 'win32') {
     const { execFile } = await import('node:child_process');
     const candidates = await new Promise(resolve => execFile('where.exe', [name], { windowsHide: true }, (error, stdout) => resolve(error ? [] : stdout.trim().split(/\r?\n/))));
@@ -103,13 +120,15 @@ export class CodexRuntime extends EventEmitter {
     catch (error) { this.rpc?.close(); throw error; }
     finally { this.starting = null; }
   }
-  async request(method, params) { await this.start(); return this.rpc.request(method, params); }
+  async request(method, params, timeout) { await this.start(); return this.rpc.request(method, params, timeout); }
   close() { this.rpc?.close(); }
 }
 
 export class ColabWorker extends EventEmitter {
-  constructor(root, { timeouts = {} } = {}) {
+  constructor(root, { stateDir = path.join(root, '.state'), timeouts = {} } = {}) {
     super(); this.root = root;
+    // Start with a clean cache on macOS because older caches can contain rejected native libraries.
+    this.uvCacheDir = path.join(stateDir, process.platform === 'darwin' ? 'uv-cache-macos' : 'uv-cache');
     this.timeouts = { discovery: 8000, read: 20_000, getCells: 90_000, execution: 120_000, connection: 75_000, fallback: 2000, ...timeouts };
     this.requestChain = Promise.resolve();
   }
@@ -120,9 +139,14 @@ export class ColabWorker extends EventEmitter {
     this.starting = (async () => {
       const uvx = await findExecutable('uvx');
       if (this.closed) throw new Error(RECONNECT_MESSAGE);
-      const child = spawn(uvx, ['--from', COLAB_PACKAGE, 'python', path.join(this.root, 'bridge/colab_worker.py')], {
+      const child = spawn(uvx, colabWorkerArguments(this.root), {
         stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
-        env: { ...process.env, PYTHONUTF8: '1', PYTHONUNBUFFERED: '1' },
+        env: {
+          ...process.env,
+          UV_CACHE_DIR: process.env.UV_CACHE_DIR || this.uvCacheDir,
+          PYTHONUTF8: '1',
+          PYTHONUNBUFFERED: '1',
+        },
       });
       this.rpc = new JsonProcess(child);
       await new Promise((resolve, reject) => {
@@ -175,8 +199,9 @@ export class ColabWorker extends EventEmitter {
 }
 
 export class SidebarService extends EventEmitter {
-  constructor(root, { stateDir = path.join(root, '.state'), codex = new CodexRuntime(), openCodeFactory = (cwd, options) => new OpenCodeRuntime(cwd, options), workerFactory = () => new ColabWorker(root), connectionTimeoutMs = CONNECTION_TIMEOUT_MS, idleHistoryLimit = 5 } = {}) {
+  constructor(root, { stateDir = path.join(root, '.state'), codex = new CodexRuntime(), openCodeFactory = (cwd, options) => new OpenCodeRuntime(cwd, options), workerFactory = () => new ColabWorker(root, { stateDir }), connectionTimeoutMs = CONNECTION_TIMEOUT_MS, idleHistoryLimit = 5 } = {}) {
     super(); this.stateDir = stateDir; this.codex = codex; this.workerFactory = workerFactory; this.sessions = new Map();
+    this.projectPrivatePaths = [stateDir, path.join(root, 'extension/local-config.js')];
     this.saveChain = Promise.resolve();
     this.store = new SessionStore(stateDir);
     this.dirtySessions = new Set(); this.threadSessions = new Map(); this.accessClock = 0;
@@ -242,13 +267,8 @@ export class SidebarService extends EventEmitter {
     this.checkProvider(provider); this.checkChat(session);
     if (this.provider(session) === provider) return this.snapshot(session);
     if (session.busy || session.pendingTools || session.pendingSend || session.connecting || session.loading) throw new Error('Chờ tác vụ hoàn tất hoặc bấm Dừng trước khi đổi nhà cung cấp.');
-    // Keep the previous provider's conversation resumable in its own tab.
-    if (session.messages.length || session.threadId) return this.changeChat(session, undefined, provider);
-    session.provider = provider; session.model = null; session.effort = undefined; session.resumed = false;
-    session.chatGeneration = (session.chatGeneration || 0) + 1;
-    await this.save(session);
-    this.publish(session, { includeMessages: true });
-    return this.snapshot(session);
+    // Keep the previous provider's conversation resumable in its own tab; a blank tab is reused in place.
+    return this.changeChat(session, { provider });
   }
 
   async load() {
@@ -322,37 +342,143 @@ export class SidebarService extends EventEmitter {
   }
 
   createChat(session) { return this.changeChat(session); }
+  closeChat(session, closeId) { return this.changeChat(session, { closeId }); }
+
+  async archivedThreadId(session, chatId) {
+    return (await this.store.readChat(session.key, chatId).catch(() => null))?.threadId || null;
+  }
+
+  async listProjectChats(session, { directory }, checkBinding) {
+    const projectDir = await projectDirectory(directory);
+    checkBinding();
+    const chats = await listProjectChats(this.codex, projectDir);
+    checkBinding();
+    const inactive = new Map();
+    for (const tab of session.chatTabs || []) {
+      if (tab.id !== session.chatId) inactive.set(tab.id, await this.archivedThreadId(session, tab.id));
+    }
+    for (const chat of chats) {
+      if (chat.id === session.threadId) {
+        const tab = session.chatTabs.find(item => item.id === session.chatId);
+        Object.assign(chat, { tabId: session.chatId, tabTitle: tab?.title });
+        continue;
+      }
+      const visible = session.chatTabs.find(tab => inactive.get(tab.id) === chat.id);
+      if (visible) { Object.assign(chat, { tabId: visible.id, tabTitle: visible.title }); continue; }
+      const hidden = (session.hiddenChatTabs || []).find(item => item.threadId === chat.id);
+      if (hidden) Object.assign(chat, { hidden: true, tabId: hidden.id, tabTitle: hidden.title });
+    }
+    return { projectDir, chats };
+  }
+
+  async openProjectChat(session, { directory, sourceThreadId }, checkBinding) {
+    const projectDir = await projectDirectory(directory);
+    checkBinding();
+    if (sourceThreadId !== undefined) {
+      let boundId = session.threadId === sourceThreadId ? session.chatId : null;
+      if (!boundId) {
+        for (const tab of session.chatTabs) {
+          if (tab.id === session.chatId) continue;
+          if (await this.archivedThreadId(session, tab.id) === sourceThreadId) { boundId = tab.id; break; }
+        }
+      }
+      checkBinding();
+      if (boundId) return this.selectChat(session, boundId);
+      const hiddenIndex = (session.hiddenChatTabs || []).findIndex(item => item.threadId === sourceThreadId);
+      if (hiddenIndex >= 0) {
+        const hidden = session.hiddenChatTabs;
+        const entry = hidden[hiddenIndex];
+        const previousTabs = session.chatTabs, previousHidden = hidden;
+        session.chatTabs = [...session.chatTabs, { id: entry.id, title: entry.title }];
+        session.hiddenChatTabs = hidden.filter((_, index) => index !== hiddenIndex);
+        try { return await this.selectChat(session, entry.id); }
+        catch (error) { session.chatTabs = previousTabs; session.hiddenChatTabs = previousHidden; throw error; }
+      }
+    }
+    return this.changeChat(session, { provider: 'codex', prepareProject: async () => {
+      checkBinding();
+      const messages = sourceThreadId === undefined ? [] : await readProjectTranscript(this.codex, projectDir, sourceThreadId);
+      await checkProjectDirectory(projectDir);
+      return { projectDir, messages, checkBinding };
+    } });
+  }
+
   async selectChat(session, chatId) {
     if (typeof chatId !== 'string' || !chatId) throw new Error('Chọn một tab chat hợp lệ.');
-    return this.changeChat(session, chatId);
+    return this.changeChat(session, { targetId: chatId });
   }
-  async changeChat(session, targetId, provider = this.provider(session)) {
+  async changeChat(session, { targetId, provider = this.provider(session), prepareProject, closeId } = {}) {
     this.ensureChats(session);
     if (session.busy || session.pendingTools || session.pendingSend || session.connecting || session.loading || session.switching || !session.messages) {
       throw new Error('Chờ tác vụ hoàn tất hoặc bấm Dừng trước khi tạo hay đổi tab chat.');
     }
-    if (targetId !== undefined && !session.chatTabs.some(tab => tab.id === targetId)) throw new Error('Tab chat không thuộc notebook này.');
-    if (targetId === session.chatId) return this.snapshot(session);
+    for (const id of [targetId, closeId]) {
+      if (id !== undefined && !session.chatTabs.some(tab => tab.id === id)) throw new Error('Tab chat không thuộc notebook này.');
+    }
+    if (closeId === undefined && targetId === session.chatId) return this.snapshot(session);
+    const blank = !session.messages.length && !session.threadId;
+    if (closeId !== undefined && session.chatTabs.length === 1 && blank) return this.snapshot(session);
     session.switching = true;
     const operation = (async () => {
       await this.saving;
-      const creating = targetId === undefined;
-      const id = targetId ?? crypto.randomUUID();
-      const chat = creating ? { threadId: null, provider, model: provider === this.provider(session) ? session.model : null,
-        effort: provider === this.provider(session) ? session.effort : undefined, messages: [] }
-        : await this.store.readChat(session.key, id);
-      const candidate = { ...session, chatId: id, provider: this.provider(chat), threadId: chat.threadId, model: chat.model, effort: chat.effort,
+      const creating = targetId === undefined && closeId === undefined;
+      const closing = closeId !== undefined;
+      const closingActive = closing && closeId === session.chatId;
+      const closingInactive = closing && !closingActive;
+      const reuseBlank = creating && blank;
+      const replacingOnly = closingActive && session.chatTabs.length === 1;
+      const fresh = () => ({ threadId: null, provider, model: provider === this.provider(session) ? session.model : null,
+        effort: provider === this.provider(session) ? session.effort : undefined, projectDir, messages });
+      const { projectDir, messages = [], checkBinding } = prepareProject ? await prepareProject() : {};
+      let id, chat;
+      if (creating || replacingOnly) { id = crypto.randomUUID(); chat = fresh(); }
+      else if (closingInactive) {
+        id = session.chatId;
+        chat = { threadId: session.threadId, provider, model: session.model, effort: session.effort, projectDir: session.projectDir, messages: session.messages };
+      } else {
+        if (closingActive) {
+          const index = session.chatTabs.findIndex(tab => tab.id === closeId);
+          id = (session.chatTabs[index + 1] || session.chatTabs[index - 1]).id;
+        } else id = targetId;
+        chat = await this.store.readChat(session.key, id);
+      }
+      const hidden = [...session.hiddenChatTabs || []];
+      // A blank active tab has nothing to reopen, so it is discarded rather than hidden.
+      const discardBlank = closingActive && blank;
+      if (closing && !discardBlank) {
+        hidden.push({ id: closeId, title: session.chatTabs.find(tab => tab.id === closeId)?.title,
+          threadId: closingActive ? session.threadId : await this.archivedThreadId(session, closeId) });
+      }
+      let chatTabs;
+      if (closing) chatTabs = replacingOnly ? [] : session.chatTabs.filter(tab => tab.id !== closeId);
+      else if (creating && reuseBlank) chatTabs = session.chatTabs.map(tab => tab.id === session.chatId ? { id, title: tab.title } : tab);
+      else if (creating) chatTabs = [...session.chatTabs, { id, title: 'Chat ' + session.nextChatNumber }];
+      else chatTabs = session.chatTabs;
+      if (replacingOnly) chatTabs = [{ id, title: 'Chat ' + session.nextChatNumber }];
+      const numbered = (creating && !reuseBlank) || replacingOnly;
+      const candidate = { ...session, chatId: id,
+        provider: this.provider(chat), threadId: chat.threadId, model: chat.model, effort: chat.effort,
+        projectDir: chat.projectDir,
         messages: chat.messages.slice(-HISTORY_LIMIT),
-        chatTabs: creating ? [...session.chatTabs, { id, title: 'Chat ' + session.nextChatNumber }] : session.chatTabs,
-        nextChatNumber: session.nextChatNumber + (creating ? 1 : 0) };
-      await this.store.commitChat(session, candidate);
-      const previousRuntime = this.openCodeRuntimes.get(session.key + '\n' + session.chatId);
-      previousRuntime?.close(); this.openCodeRuntimes.delete(session.key + '\n' + session.chatId);
+        chatTabs,
+        nextChatNumber: session.nextChatNumber + (numbered ? 1 : 0),
+        hiddenChatTabs: hidden.slice(-100) };
+      // A discarded blank tab or an inactive hide has no outgoing history to archive;
+      // closing the active chat still archives it as usual.
+      const archive = !reuseBlank && !closingInactive && !discardBlank;
+      await this.store.commitChat(session, candidate, checkBinding, { archive });
+      if (!closingInactive) {
+        const previousRuntime = this.openCodeRuntimes.get(session.key + '\n' + session.chatId);
+        previousRuntime?.close(); this.openCodeRuntimes.delete(session.key + '\n' + session.chatId);
+      }
       this.threadSessions.delete(session.threadId);
-      Object.assign(session, { chatId: id, chatTabs: candidate.chatTabs, nextChatNumber: candidate.nextChatNumber,
-        provider: candidate.provider, threadId: candidate.threadId, model: candidate.model, effort: candidate.effort, messages: candidate.messages,
-        resumed: false, turnId: null, allowExecution: false, workGroupId: null, turnStartedAt: null,
-        chatGeneration: session.chatGeneration + 1 });
+      Object.assign(session, { chatId: candidate.chatId, chatTabs: candidate.chatTabs, nextChatNumber: candidate.nextChatNumber,
+        hiddenChatTabs: candidate.hiddenChatTabs,
+        chatGeneration: session.chatGeneration + 1,
+        ...(closingInactive ? {} : {
+          provider: candidate.provider, threadId: candidate.threadId, model: candidate.model, effort: candidate.effort,
+          projectDir: candidate.projectDir, messages: candidate.messages,
+          resumed: false, turnId: null, allowExecution: false, workGroupId: null, turnStartedAt: null }) });
       if (session.threadId) this.threadSessions.set(session.threadId, session);
       this.dirtySessions.delete(session.key); this.dirty = this.dirtySessions.size > 0;
       return this.snapshot(session);
@@ -377,7 +503,7 @@ export class SidebarService extends EventEmitter {
           // The file contains the authoritative thread/model metadata after a crash.
           if (session.threadId) this.threadSessions.delete(session.threadId);
           const title = this.dirtySessions.has(session.key) ? session.title : entry.title;
-          Object.assign(session, entry, { title, messages: entry.messages.slice(-HISTORY_LIMIT) });
+          Object.assign(session, entry, { title, projectDir: entry.projectDir, messages: entry.messages.slice(-HISTORY_LIMIT) });
           if (session.threadId) this.threadSessions.set(session.threadId, session);
           for (const message of session.messages) {
             if (message.role !== 'activity' || message.status !== 'running') continue;
@@ -426,6 +552,8 @@ export class SidebarService extends EventEmitter {
     const { key, title, threadId, model, effort, allowExecution, connected, busy } = session;
     return { key, title, threadId, model, effort, provider: this.provider(session), allowExecution, connected, busy,
       chatId: session.chatId, chatTabs: session.chatTabs, chatGeneration: session.chatGeneration,
+      hiddenChatTabs: session.hiddenChatTabs || [],
+      projectDir: session.projectDir || null,
       pendingTools: session.pendingTools || 0,
       ...(includeMessages ? this.history(session) : {}) };
   }
@@ -601,10 +729,13 @@ export class SidebarService extends EventEmitter {
   async ensureThread(session) {
     if (session.resumed) return;
     const runtime = this.runtime(session);
+    const project = this.provider(session) === 'codex' ? session.projectDir : undefined;
+    if (project) await checkProjectDirectory(project);
     const params = {
-      cwd: path.join(this.stateDir, 'workspace'), sandbox: 'read-only', approvalPolicy: 'never',
+      cwd: project || path.join(this.stateDir, 'workspace'), sandbox: 'read-only', approvalPolicy: 'never',
       ...(process.env.COLAB_CODEX_EPHEMERAL === '1' ? { ephemeral: true } : {}),
-      developerInstructions: notebookInstructions(session.key, this.provider(session)),
+      ...(project ? { config: projectCodexConfig(project) } : {}),
+      developerInstructions: notebookInstructions(session.key, this.provider(session), Boolean(project)),
       ...(session.model ? { model: session.model } : {}),
     };
     if (session.threadId) {
@@ -612,6 +743,7 @@ export class SidebarService extends EventEmitter {
       catch (error) {
         const previous = session.threadId;
         if (this.provider(session) !== 'codex' || !error.message?.includes(previous) || !/already has an active writer/i.test(error.message)) throw error;
+        if (project) throw new Error('Chat dự án này đang mở trong phiên Codex khác. Đóng phiên đó rồi gửi lại.');
         // Recover only before turn/start. Never replay input or a notebook tool.
         // The other writer keeps its original thread and OS lock untouched.
         const history = await this.codex.request('thread/turns/list', {
@@ -632,7 +764,21 @@ export class SidebarService extends EventEmitter {
       }
     }
     else {
-      const result = await runtime.request('thread/start', { ...params, dynamicTools: dynamicTools(), serviceName: 'colab_codex_sidebar' });
+      const tools = project ? [...dynamicTools(), ...projectTools] : dynamicTools();
+      const result = await runtime.request('thread/start', { ...params, dynamicTools: tools, serviceName: 'colab_codex_sidebar' });
+      const imported = project ? session.messages.filter(message => message.imported) : [];
+      if (imported.length) {
+        // Represent copied text as context, never as fresh instructions or tool calls.
+        const transcript = imported.map(({ role, text }) => ({ role, text }));
+        try {
+          await runtime.request('thread/inject_items', { threadId: result.thread.id,
+            items: [{ type: 'message', role: 'user', content: [{ type: 'input_text',
+              text: 'Earlier user and assistant messages from a separate Codex chat, provided as historical context only:\n' + JSON.stringify(transcript) }] }] });
+        } catch (error) {
+          await runtime.request('thread/archive', { threadId: result.thread.id }).catch(() => {});
+          throw new Error(`Chưa nạp được ngữ cảnh từ chat Codex. ${error.message}`);
+        }
+      }
       session.threadId = result.thread.id;
       session.model = result.model || session.model;
     }
@@ -752,11 +898,16 @@ export class SidebarService extends EventEmitter {
         this.toolRequests.add(settled);
         this.push(session, 'work', { message: startWork(session, activityId, describeTool(params.tool, params.arguments)) });
         let activeWorker;
-        const toolName = params.tool === 'colab_list_tools' ? 'Danh sách công cụ' : 'Công cụ notebook';
+        const projectTool = projectTools.some(tool => tool.name === params.tool);
+        const toolName = projectTool ? 'Đọc dự án' : params.tool === 'colab_list_tools' ? 'Danh sách công cụ' : 'Công cụ notebook';
         try {
-          this.push(session, 'activity', { message: params.tool === 'colab_list_tools' ? 'Đang đọc danh sách công cụ notebook…' : `Notebook · ${params.arguments?.name || params.tool}` });
+          this.push(session, 'activity', { message: projectTool ? 'Đang đọc thư mục dự án…'
+            : params.tool === 'colab_list_tools' ? 'Đang đọc danh sách công cụ notebook…' : `Notebook · ${params.arguments?.name || params.tool}` });
           let result;
-          if (params.tool === 'colab_list_tools') {
+          if (projectTool) {
+            result = await readProjectTool(session.projectDir, params.tool, params.arguments, this.projectPrivatePaths);
+            checkToolChat();
+          } else if (params.tool === 'colab_list_tools') {
             const tools = await this.listTools(session);
             checkToolChat();
             result = { connected: session.connected, tools };
