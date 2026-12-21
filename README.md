@@ -1,6 +1,6 @@
 # Codex for Colab
 
-Chat với trợ lý AI ngay bên cạnh notebook Google Colab. Sidebar là một tiện ích Chrome kết nối với bridge chạy trên máy bạn để đọc, sửa hoặc chạy cell theo yêu cầu. **Codex vẫn là backend mặc định**, dùng tài khoản ChatGPT đã đăng nhập trong Codex CLI. Bạn có thể chuyển sang **OpenCode** trong bộ chọn model để dùng các model đã cấu hình ở OpenCode.
+Chat với trợ lý AI ngay bên cạnh notebook Google Colab. Sidebar là một tiện ích Chrome kết nối với bridge chạy trên máy bạn để đọc, sửa hoặc chạy cell theo yêu cầu. **Codex vẫn là backend mặc định**, dùng tài khoản ChatGPT đã đăng nhập trong Codex CLI. Bạn có thể chuyển sang **Claude** (chạy Claude Code trên máy) hoặc **OpenCode** trong bộ chọn model.
 
 ## Cài đặt và cập nhật trên macOS
 
@@ -35,6 +35,32 @@ OpenCode là tùy chọn: trên Mac dùng `npm install -g @opencode/cli`, rồi 
 
 **Trước khi kết nối:** nội dung notebook mà agent đọc, output được yêu cầu, tin nhắn và file đính kèm có thể được gửi đến nhà cung cấp model đã chọn. Lịch sử còn được lưu trên máy bởi bridge và CLI. Chỉ sử dụng dữ liệu bạn có quyền chia sẻ. Đọc [luồng dữ liệu và lưu trữ](docs/privacy.md), [giới hạn sử dụng và kết quả rà soát](docs/terms-review.md), cùng [thông tin thư viện](THIRD_PARTY_NOTICES.md). Rà soát mã nguồn không bảo đảm mọi tác vụ đều hợp lệ hoặc tài khoản sẽ không bị hạn chế.
 
+## Dùng thêm Claude (tùy chọn)
+
+Sidebar chạy Claude Code CLI mà bạn tự cài và tự đăng nhập, rồi cấp cho nó hai công cụ notebook qua MCP cục bộ. [Cài Claude Code](https://code.claude.com/docs/en/setup), sau đó chạy trong Terminal:
+
+```sh
+claude update
+claude auth login
+```
+
+`claude auth login --console` dùng tài khoản Claude Console (tính phí theo API). Đăng nhập trong app Claude trên máy tính không thay cho bước này.
+
+1. Khởi động lại bridge (`npm run restart:bridge`) và tải lại tiện ích ở `chrome://extensions/`.
+2. Bấm tên model cạnh ô nhập chat → **Nhà cung cấp** → **Claude**.
+3. Chọn model và mức effort. Danh sách lấy trực tiếp từ CLI theo tài khoản của bạn, gồm mục **Mặc định** do CLI quyết định. Vừa đăng nhập hoặc cập nhật CLI thì bấm **Tải lại model**.
+4. Bấm **Kết nối notebook** rồi gửi tin nhắn.
+
+- **Công cụ:** Claude chỉ có hai công cụ notebook. Công cụ có sẵn của Claude Code (chạy lệnh, đọc/ghi file, web), MCP khác, plugin, hook, `CLAUDE.md` và bộ nhớ tự động không được nạp. Công tắc **Cho phép chạy cell**, nhật ký hoạt động, ảnh đính kèm và nút **Dừng** hoạt động như với Codex.
+- **Phiên chat:** mỗi tab nhớ phiên, model và effort riêng, kể cả sau khi khởi động lại bridge. Tiến trình Claude rảnh 5 phút sẽ đóng và tự tiếp tục khi bạn nhắn tiếp. Claude Code tự xóa phiên cũ (mặc định sau 30 ngày); khi đó sidebar báo rằng Claude bắt đầu ngữ cảnh mới.
+- **Output lớn:** Claude nhận trọn kết quả tới 500.000 ký tự mỗi lần gọi; vượt mức này, Claude được yêu cầu đọc khoảng cell nhỏ hơn.
+- **Cấu hình:** `settings.json` cá nhân không được nạp, nên `apiKeyHelper` hoặc `env` đặt trong đó không có tác dụng. Biến môi trường của tiến trình bridge (`ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL`, Bedrock, Vertex, Foundry) vẫn được dùng; bridge do Chrome tự mở không nhận biến đặt trong shell profile. Nếu CLI không nằm trong PATH, đặt `CLAUDE_BINARY` thành đường dẫn tuyệt đối trước khi mở bridge hoặc cài tự khởi động.
+- **Chưa hỗ trợ:** chat theo thư mục dự án hiện chỉ dùng Codex.
+
+Bridge chạy bản CLI nguyên gốc và không đọc, lưu hay chuyển tiếp thông tin đăng nhập Claude. Mỗi người dùng đăng nhập bằng tài khoản của chính mình; không dùng bridge để chia sẻ hoặc bán lại quyền dùng Claude. [Quy định của Anthropic](https://code.claude.com/docs/en/legal-and-compliance).
+
+Kiểm tra tích hợp với CLI thật và API giả lập trên localhost (không cần đăng nhập, không gọi model bên ngoài): `npm run test:claude`.
+
 ## Dùng thêm OpenCode (tùy chọn)
 
 Luồng cài và sử dụng Codex bên dưới vẫn giữ nguyên. Để thêm OpenCode trên máy chạy bridge:
@@ -64,7 +90,7 @@ Kiểm tra tích hợp với CLI OpenCode thật, model giả lập trên localh
 npm.cmd run test:opencode
 ```
 
-Bài kiểm tra xác nhận trả lời trực tiếp, gọi công cụ Colab, chặn chạy cell khi chưa bật quyền, tiếp tục phiên sau khi đổi tab và hủy lượt đang chạy. Giao thức dựa trên [OpenCode Server API](https://opencode.ai/docs/server/). Hiện có hai backend Codex và OpenCode; Claude CLI chưa được tích hợp riêng.
+Bài kiểm tra xác nhận trả lời trực tiếp, gọi công cụ Colab, chặn chạy cell khi chưa bật quyền, tiếp tục phiên sau khi đổi tab và hủy lượt đang chạy. Giao thức dựa trên [OpenCode Server API](https://opencode.ai/docs/server/). Muốn dùng Claude trực tiếp, xem mục **Dùng thêm Claude**.
 
 ## Cài lần đầu trên Windows
 

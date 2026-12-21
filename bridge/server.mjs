@@ -4,7 +4,7 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { timingSafeEqual, randomUUID } from 'node:crypto';
 import { WebSocketServer, WebSocket } from 'ws';
-import { SidebarService } from './runtime.mjs';
+import { SidebarService, PROVIDERS } from './runtime.mjs';
 import { MAX_ATTACHMENT_PAYLOAD } from './attachments.mjs';
 import { encodeWork, sendBounded } from './work-stream.mjs';
 import { acquireProcessLock } from './process-lock.mjs';
@@ -78,7 +78,7 @@ wss.on('connection', (ws, request) => {
         if (method !== 'auth' || !validToken(params.token)) { ws.close(1008, 'Invalid pairing key'); return; }
         clearTimeout(timer); client.authenticated = true; client.workDelta = params.capabilities?.workDelta === true;
         client.chatTabs = params.capabilities?.chatTabs === true;
-        send(ws, { id, result: { version: '0.1.0', attachments: true, workDelta: true, chatTabs: true, projectChats: 2, chatClose: true, providers: true, bridgeControl: true, managed } }); return;
+        send(ws, { id, result: { version: '0.1.0', attachments: true, workDelta: true, chatTabs: true, projectChats: 2, chatClose: true, providers: true, providerList: Object.keys(PROVIDERS), bridgeControl: true, managed } }); return;
       }
       let result;
       if (method === 'bridge/status') {

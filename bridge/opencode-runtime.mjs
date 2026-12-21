@@ -1,17 +1,15 @@
-import { EventEmitter } from 'node:events';
 import { spawn } from 'node:child_process';
-import { createServer } from 'node:http';
 import { mkdir, access, readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { randomUUID, timingSafeEqual } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { createOpencodeClient } from '@opencode-ai/sdk/v2';
 import { dynamicTools } from './policy.mjs';
 import { createOpenCodeV2Client } from './opencode-v2-client.mjs';
 import { resolveMacExecutable, macosEnvironment } from './executables.mjs';
+import { NotebookMcpRuntime, errorText } from './notebook-mcp.mjs';
 
 const permissions = { '*': 'deny', notebook_colab_list_tools: 'allow', notebook_colab_call_tool: 'allow' };
-const errorText = error => error?.data?.message || error?.message || JSON.stringify(error);
 
 // Resolve npm installations without invoking a shell (.cmd on Windows).
 export async function openCodeCommand({ platform = process.platform, env = process.env, home, resolvePackage = name => createRequire(import.meta.url).resolve(name) } = {}) {
@@ -82,14 +80,9 @@ export function openCodeParts(input) {
 // One lazily started server per active OpenCode chat. Its MCP endpoint and token
 // belong to that chat, so concurrent notebooks cannot share a tool connection.
 // The adapter normalizes events at the boundary; the notebook policy stays in SidebarService.
-export class OpenCodeRuntime extends EventEmitter {
+export class OpenCodeRuntime extends NotebookMcpRuntime {
   constructor(cwd, { catalog = false, command = openCodeCommand, clientFactory = createOpencodeClient, startupTimeoutMs = 45_000, instructions } = {}) {
     super(); Object.assign(this, { cwd, catalog, command, clientFactory, startupTimeoutMs, instructions });
-    this.pendingTools = new Map(); this.closed = false;
-    this.rpc = {
-      reply: (id, result) => { this.pendingTools.get(id)?.resolve(result); this.pendingTools.delete(id); },
-      rejectRequest: (id, message) => { this.pendingTools.get(id)?.reject(new Error(message)); this.pendingTools.delete(id); },
-    };
   }
 
   async start() {
@@ -105,12 +98,8 @@ export class OpenCodeRuntime extends EventEmitter {
   async boot() {
     await mkdir(this.cwd, { recursive: true });
     this.token = randomUUID();
-    if (!this.catalog) {
-      this.mcp = createServer((req, res) => this.handleMcp(req, res).catch(() => { res.writeHead(500); res.end(); }));
-      await new Promise((resolve, reject) => { this.mcp.once('error', reject); this.mcp.listen(0, '127.0.0.1', resolve); });
-    }
+    const mcpUrl = this.catalog ? null : await this.listenMcp();
     const executable = await this.command();
-    const mcpUrl = this.mcp ? `http://127.0.0.1:${this.mcp.address().port}/mcp` : null;
     const rules = [{ action: '*', resource: '*', effect: 'deny' }, ...dynamicTools().map(tool => ({ action: 'notebook_' + tool.name, resource: '*', effect: 'allow' }))];
     const config = executable.apiVersion === 2 ? {
       update: 'disable', share: 'disabled', snapshots: false, lsp: false, formatter: false, permissions: rules,
@@ -150,43 +139,6 @@ export class OpenCodeRuntime extends EventEmitter {
       headers: { Authorization: 'Basic ' + Buffer.from(`opencode:${this.token}`).toString('base64') } };
     this.client = this.apiVersion === 2 ? createOpenCodeV2Client(clientOptions, this) : this.clientFactory(clientOptions);
     return this;
-  }
-
-  async handleMcp(req, res) {
-    const expected = Buffer.from(`Bearer ${this.token}`), received = Buffer.from(req.headers.authorization || '');
-    if (req.url !== '/mcp' || received.length !== expected.length || !timingSafeEqual(received, expected)) {
-      res.writeHead(403); res.end(); return;
-    }
-    if (req.method !== 'POST') { res.writeHead(405); res.end(); return; }
-    const chunks = []; let length = 0;
-    for await (const chunk of req) {
-      length += chunk.length;
-      if (length > 2_000_000) { res.writeHead(413); res.end(); return; }
-      chunks.push(chunk);
-    }
-    let request;
-    try { request = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { res.writeHead(400); res.end(); return; }
-    if (request.id === undefined) { res.writeHead(202); res.end(); return; }
-    const response = { jsonrpc: '2.0', id: request.id };
-    try {
-      if (request.method === 'initialize') response.result = { protocolVersion: request.params?.protocolVersion || '2024-11-05',
-        capabilities: { tools: {} }, serverInfo: { name: 'colab-sidebar', version: '0.1.0' } };
-      else if (request.method === 'ping') response.result = {};
-      else if (request.method === 'tools/list') response.result = { tools: dynamicTools().map(({ name, description, inputSchema }) => ({ name, description, inputSchema })) };
-      else if (request.method === 'tools/call') {
-        if (!this.turn || !dynamicTools().some(tool => tool.name === request.params?.name)) throw new Error('Lượt chat hoặc công cụ không còn hợp lệ.');
-        const id = randomUUID();
-        const result = await new Promise((resolve, reject) => {
-          this.pendingTools.set(id, { resolve, reject });
-          this.emit('message', { id, method: 'item/tool/call', params: { threadId: this.threadId, turnId: this.turn.id,
-            tool: request.params.name, arguments: request.params.arguments } });
-        });
-        response.result = { isError: !result.success, content: result.contentItems.map(item => item.type === 'inputImage'
-          ? { type: 'image', mimeType: item.imageUrl.slice(5, item.imageUrl.indexOf(';')), data: item.imageUrl.split(',')[1] }
-          : { type: 'text', text: item.text }) };
-      } else { response.error = { code: -32601, message: 'Unsupported MCP method' }; }
-    } catch (error) { response.result = { isError: true, content: [{ type: 'text', text: errorText(error) }] }; }
-    res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify(response));
   }
 
   async request(method, params = {}) {
@@ -235,8 +187,6 @@ export class OpenCodeRuntime extends EventEmitter {
     }
     throw new Error(`Unsupported OpenCode method: ${method}`);
   }
-
-  notify(method, params = {}) { this.emit('message', { method, params: { threadId: this.threadId, turnId: this.turn?.id, ...params } }); }
 
   async runTurn(turn, params, parts) {
     let status = 'completed', failure;
@@ -338,9 +288,7 @@ export class OpenCodeRuntime extends EventEmitter {
   close() {
     this.closed = true;
     if (this.turn) { this.turn.interrupted = true; this.turn.abort.abort(); }
-    for (const pending of this.pendingTools.values()) pending.reject(new Error('OpenCode đã đóng.'));
-    this.pendingTools.clear();
-    this.mcp?.close(); this.mcp?.closeAllConnections();
+    this.closeMcp('OpenCode đã đóng.');
     this.child?.kill(); this.client = null;
   }
 }

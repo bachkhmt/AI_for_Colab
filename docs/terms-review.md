@@ -59,6 +59,10 @@ OpenCode nhận cấu hình và đăng nhập của provider từ CLI trên máy
 
 Một giới hạn cụ thể đã xác minh: Claude qua OpenCode nên dùng API key hoặc cloud provider được hỗ trợ. Đăng nhập thuê bao Claude Pro/Max qua plugin của OpenCode không được coi là hợp lệ. [Tài liệu provider OpenCode](https://opencode.ai/docs/providers/#anthropic) và [quy định xác thực Anthropic](https://code.claude.com/docs/en/legal-and-compliance#authentication-and-credential-use) nêu giới hạn này. Đợt rà soát không đọc hoặc xuất token của tài khoản người dùng.
 
+### Claude (bổ sung 22/12/2026)
+
+`ClaudeRuntime` chạy binary Claude Code nguyên bản do người dùng cài và tự đăng nhập, ở chế độ headless. Không dùng Agent SDK, không có màn hình đăng nhập Claude trong tiện ích, không đọc hoặc chuyển tiếp token. [Quy định Anthropic](https://code.claude.com/docs/en/legal-and-compliance) không cho nhà phát triển bên thứ ba đưa đăng nhập Claude.ai vào ứng dụng của mình hoặc định tuyến yêu cầu qua thuê bao thay người dùng; đồng thời nêu người dùng cuối vẫn được đăng nhập vào binary Claude Code nguyên bản bằng thuê bao của chính họ. Cách tích hợp hiện tại dựa trên ý thứ hai và chỉ dành cho sử dụng cục bộ với tài khoản riêng; đây là cách hiểu của dự án, không phải xác nhận của Anthropic. Phân phối sản phẩm có chạy Claude Code còn phải theo Commercial Terms. Cần rà soát lại nếu đổi mô hình sử dụng.
+
 ## Dữ liệu, thương hiệu và phân phối
 
 [Tài liệu dữ liệu](privacy.md) mô tả notebook/output/tệp đính kèm đi vào ngữ cảnh model, lưu trữ bridge/CLI và việc file JSON của bridge chưa mã hóa ở tầng ứng dụng. Không hứa dữ liệu chỉ ở máy, không lưu giữ hoặc không dùng để huấn luyện. Cần quyền của chủ dữ liệu và phải tuân thủ chính sách tổ chức khi gửi nội dung sang provider AI.

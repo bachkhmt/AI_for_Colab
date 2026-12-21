@@ -14,7 +14,7 @@ const messages = count => Array.from({ length: count }, (_, index) => ({
   id: String(index), role: index % 2 ? 'assistant' : 'user', text: 'Message ' + index,
 }));
 
-async function panel(t, history = messages(2), { offline = false, autoStart = true, paused = false, legacyPause = false, nativeError, providers = false, projectChats = false, chatClose = true } = {}) {
+async function panel(t, history = messages(2), { offline = false, autoStart = true, paused = false, legacyPause = false, nativeError, providers = false, providerList, projectChats = false, chatClose = true } = {}) {
   const page = await browser.newPage({ viewport: { width: 390, height: 820 } });
   page.setDefaultTimeout(3000);
   t.after(() => page.close());
@@ -100,7 +100,7 @@ async function panel(t, history = messages(2), { offline = false, autoStart = tr
         return;
       }
       let result = {
-        auth: { attachments: true, bridgeControl: true, chatTabs: true, projectChats: projectChats ? 2 : false, chatClose, providers, managed: true }, account: { loggedIn: true },
+        auth: { attachments: true, bridgeControl: true, chatTabs: true, projectChats: projectChats ? 2 : false, chatClose, providers, ...(providerList ? { providerList } : {}), managed: true }, account: { loggedIn: true },
         bind: state, models: [{ model: 'model', displayName: 'Test model' }], connect: {}, send: {},
       }[method];
       if (method === 'status') { const { messages, hasMore, ...status } = state; result = status; }
@@ -253,6 +253,39 @@ test('provider buttons keep Codex default and switch OpenCode models, sends and 
   assert.equal(await page.locator('#prompt').getAttribute('placeholder'), 'Nhắn cho Codex…');
 });
 
+test('Claude shows its models, plan and default effort, and sends with its own provider', async t => {
+  const app = await panel(t, [], { providers: true, providerList: ['codex', 'opencode', 'claude'] }); const { page, requests, handlers } = app;
+  providerHandlers(app);
+  handlers.set('account', ({ provider }) => ({ result: provider === 'claude' ? { loggedIn: true, plan: 'max' } : { loggedIn: true } }));
+  handlers.set('models', ({ provider }) => ({ result: provider !== 'claude' ? [{ model: 'model', displayName: 'Test model' }]
+    : [{ model: 'default', displayName: 'Mặc định (Opus 5.5)', isDefault: true, defaultReasoningEffort: 'medium',
+      supportedReasoningEfforts: ['low', 'medium', 'high'].map(reasoningEffort => ({ reasoningEffort })) }] }));
+  await page.locator('#model-toggle').click();
+  await page.locator('[data-provider="claude"]').click();
+  await page.waitForFunction(() => document.querySelector('#model').value === 'default' && !document.querySelector('#model').disabled);
+  assert.equal(await page.locator('[data-provider="claude"]').getAttribute('aria-pressed'), 'true');
+  assert.equal(await page.locator('#account-status').textContent(), 'Claude · Max');
+  assert.equal(await page.locator('#model-name').textContent(), 'Claude · Mặc định (Opus 5.5)');
+  assert.equal(await page.locator('#prompt').getAttribute('placeholder'), 'Nhắn cho Claude…');
+  await page.locator('#prompt').fill('Hello'); await page.locator('#send').click();
+  await page.waitForFunction(() => !document.querySelector('#model').disabled);
+  const { params } = requests.find(r => r.method === 'send');
+  assert.deepEqual([params.provider, params.model, params.effort], ['claude', 'default', 'medium']);
+  handlers.set('account', () => ({ result: { loggedIn: false } }));
+  if (!await page.locator('#reload-models').isVisible()) await page.locator('#model-toggle').click();
+  await page.locator('#reload-models').click();
+  await page.waitForFunction(() => document.querySelector('#account-status').textContent === 'Claude · Chưa đăng nhập');
+  assert.match(await page.locator('#error-text').textContent(), /claude auth login/);
+});
+
+test('an older bridge keeps OpenCode available and locks the Claude button', async t => {
+  const app = await panel(t, [], { providers: true }); const { page } = app;
+  await page.locator('#model-toggle').click();
+  assert.equal(await page.locator('[data-provider="claude"]').isDisabled(), true);
+  assert.equal(await page.locator('[data-provider="opencode"]').isDisabled(), false);
+  assert.match(await page.locator('#provider-help').textContent(), /Khởi động lại bridge/);
+});
+
 test('OpenCode loading and missing CLI show feedback and allow retry or switching back', async t => {
   const app = await panel(t, [], { providers: true }); const { page, handlers } = app;
   providerHandlers(app);
@@ -275,7 +308,7 @@ test('OpenCode loading and missing CLI show feedback and allow retry or switchin
 });
 
 test('provider controls fit narrow light and dark panels with keyboard focus', async t => {
-  const app = await panel(t, [], { providers: true }); const { page } = app; providerHandlers(app);
+  const app = await panel(t, [], { providers: true, providerList: ['codex', 'opencode', 'claude'] }); const { page } = app; providerHandlers(app);
   await page.locator('#model-toggle').click();
   await page.locator('[data-provider="codex"]').focus(); await page.keyboard.press('Tab');
   assert.equal(await page.locator('[data-provider="opencode"]').evaluate(el => el === document.activeElement), true);

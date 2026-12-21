@@ -45,7 +45,12 @@ function identity(url) {
 function error(message) { $('error-text').textContent = message; $('error').hidden = false; }
 function activity(message) { $('activity-text').textContent = message; }
 function provider() { return session?.provider || 'codex'; }
-function providerName() { return provider() === 'opencode' ? 'OpenCode' : 'Codex'; }
+const providers = {
+  codex: { name: 'Codex', account: 'ChatGPT', login: 'Chạy codex login trên máy bạn rồi kết nối lại.' },
+  opencode: { name: 'OpenCode', account: 'OpenCode', login: 'Chạy opencode auth login trên máy bạn, rồi bấm Tải lại model.' },
+  claude: { name: 'Claude', account: 'Claude', login: 'Chạy claude auth login trong Terminal trên máy bạn, rồi bấm Tải lại model.' },
+};
+function providerName() { return (providers[provider()] || providers.codex).name; }
 function draftKey(key = notebook?.key, chatId = session?.chatId || 'main') { return key + '\n' + chatId; }
 function chatScope() { return { chatId: session?.chatId, chatGeneration: session?.chatGeneration }; }
 function requestChat(method, params = {}, timeout) { return client.request(method, { ...params, ...chatScope() }, timeout); }
@@ -141,7 +146,7 @@ function renderEffort() {
   const current = effortOptions[Number(slider.value)];
   const label = current?.label || '';
   const modelName = $('model').selectedOptions[0].textContent;
-  $('model-name').textContent = provider() === 'opencode' ? 'OpenCode · ' + modelName : modelName;
+  $('model-name').textContent = provider() === 'codex' ? modelName : providerName() + ' · ' + modelName;
   $('effort-name').textContent = label;
   $('effort-name').hidden = !current;
   $('effort-heading').textContent = label || 'Model';
@@ -187,6 +192,12 @@ function updateModelPicker() {
   updateEffortPicker();
 }
 
+function accountLabel(selected, account) {
+  const plan = account.plan ? account.plan[0].toUpperCase() + account.plan.slice(1) : '';
+  if (selected === 'codex') return account.loggedIn ? 'ChatGPT' + (plan ? ' · ' + plan : '') : 'Chưa đăng nhập';
+  return `${providers[selected].account} · ${account.loggedIn ? plan || 'Đã kết nối' : 'Chưa đăng nhập'}`;
+}
+
 async function loadProviderMetadata(connection = client, { force = false } = {}) {
   if (!connection?.connected) return;
   const selected = provider();
@@ -202,9 +213,8 @@ async function loadProviderMetadata(connection = client, { force = false } = {})
     if (client !== connection || provider() !== selected || sequence !== metadataSequence) return;
     if (accountResult.status === 'fulfilled') {
       const account = accountResult.value;
-      $('account-status').textContent = selected === 'opencode' ? 'OpenCode' + (account.loggedIn ? ' · Đã kết nối' : ' · Chưa đăng nhập')
-        : account.loggedIn ? `ChatGPT${account.plan ? ' · ' + account.plan[0].toUpperCase() + account.plan.slice(1) : ''}` : 'Chưa đăng nhập';
-      if (!account.loggedIn) error(selected === 'opencode' ? 'Chạy opencode auth login trên máy bạn, rồi bấm Tải lại model.' : 'Chạy codex login trên máy bạn rồi kết nối lại.');
+      $('account-status').textContent = accountLabel(selected, account);
+      if (!account.loggedIn) error(providers[selected].login);
     } else error(accountResult.reason.message);
     if (modelsResult.status === 'fulfilled') {
       models = modelsResult.value.map(model => ({
@@ -213,7 +223,7 @@ async function loadProviderMetadata(connection = client, { force = false } = {})
         efforts: (model.supportedReasoningEfforts || []).filter(item => item.reasoningEffort),
       })).filter(model => model.value);
       $('provider-status').textContent = models.length ? `${models.length} model` : 'Chưa có model';
-      if (!models.length && selected === 'opencode') error('Chưa có model OpenCode khả dụng. Chạy opencode auth login rồi bấm Tải lại model.');
+      if (!models.length && selected !== 'codex') error(`Chưa có model ${providers[selected].name} khả dụng. ${providers[selected].login}`);
     } else { $('provider-status').textContent = 'Không tải được model'; error(modelsResult.reason.message); }
     modelsLoading = false; updateModelPicker(); updateControls();
   })();
@@ -231,7 +241,7 @@ function isReady() {
 
 function updateSendButton() {
   const button = $('send');
-  const disabled = Boolean(!isReady() || sending || modelsLoading || (provider() === 'opencode' && !models.length) ||
+  const disabled = Boolean(!isReady() || sending || modelsLoading || (provider() !== 'codex' && !models.length) ||
     session?.busy || session?.pendingTools || (!attachments.length && !$('prompt').value.trim()));
   if (button.disabled !== disabled) button.disabled = disabled;
 }
@@ -255,12 +265,12 @@ function updateControls() {
   $('attach').disabled = sending;
   for (const button of document.querySelectorAll('[data-provider]')) {
     button.setAttribute('aria-pressed', String(button.dataset.provider === provider()));
-    button.disabled = !ready || !client?.supportsProviders || sending || connecting || session?.busy || session?.pendingTools;
+    button.disabled = !ready || !client?.supportsProviders || !client.providers.includes(button.dataset.provider) || sending || connecting || session?.busy || session?.pendingTools;
   }
-  $('provider-help').textContent = client?.connected && !client.supportsProviders ? 'Khởi động lại bridge bằng bản mới để chuyển nhà cung cấp.'
+  $('provider-help').textContent = client?.connected && !(client.supportsProviders && client.providers.includes('claude')) ? 'Khởi động lại bridge bằng bản mới để dùng đủ nhà cung cấp.'
     : 'Chuyển nhà cung cấp sẽ mở tab riêng nếu chat đã có nội dung.';
   $('reload-models').disabled = !ready || modelsLoading || sending || session?.busy;
-  $('model').disabled = modelsLoading || sending || session?.busy || (provider() === 'opencode' && !models.length);
+  $('model').disabled = modelsLoading || sending || session?.busy || (provider() !== 'codex' && !models.length);
   $('prompt').placeholder = `Nhắn cho ${providerName()}…`;
   $('prompt').setAttribute('aria-label', `Tin nhắn cho ${providerName()}`);
   $('allow-execution').disabled = !ready;

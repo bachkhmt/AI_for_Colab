@@ -12,6 +12,7 @@ import { imageTypes } from '../extension/attachment-formats.js';
 import { describeTool, describeItem, startWork, finishWork, finishTurnWork } from './activity.mjs';
 import { SessionStore } from './session-store.mjs';
 import { OpenCodeRuntime } from './opencode-runtime.mjs';
+import { ClaudeRuntime } from './claude-runtime.mjs';
 import { createHash } from 'node:crypto';
 import { resolveMacExecutable } from './executables.mjs';
 import { checkProjectDirectory, listProjectChats, projectCodexConfig, projectDirectory, projectTools, readProjectTool, readProjectTranscript } from './project-chat.mjs';
@@ -96,6 +97,8 @@ async function isolatedOverrides() {
   }
   return overrides.flatMap(value => ['-c', value]);
 }
+
+export const PROVIDERS = { codex: 'Codex', opencode: 'OpenCode', claude: 'Claude' };
 
 export class CodexRuntime extends EventEmitter {
   async start() {
@@ -199,7 +202,7 @@ export class ColabWorker extends EventEmitter {
 }
 
 export class SidebarService extends EventEmitter {
-  constructor(root, { stateDir = path.join(root, '.state'), codex = new CodexRuntime(), openCodeFactory = (cwd, options) => new OpenCodeRuntime(cwd, options), workerFactory = () => new ColabWorker(root, { stateDir }), connectionTimeoutMs = CONNECTION_TIMEOUT_MS, idleHistoryLimit = 5 } = {}) {
+  constructor(root, { stateDir = path.join(root, '.state'), codex = new CodexRuntime(), openCodeFactory = (cwd, options) => new OpenCodeRuntime(cwd, options), claudeFactory = (cwd, options) => new ClaudeRuntime(cwd, options), workerFactory = () => new ColabWorker(root, { stateDir }), connectionTimeoutMs = CONNECTION_TIMEOUT_MS, idleHistoryLimit = 5 } = {}) {
     super(); this.stateDir = stateDir; this.codex = codex; this.workerFactory = workerFactory; this.sessions = new Map();
     this.projectPrivatePaths = [stateDir, path.join(root, 'extension/local-config.js')];
     this.saveChain = Promise.resolve();
@@ -209,7 +212,8 @@ export class SidebarService extends EventEmitter {
     this.idleHistoryLimit = idleHistoryLimit;
     this.attachments = new AttachmentProcessor();
     this.connectionTimeoutMs = connectionTimeoutMs;
-    this.openCodeFactory = openCodeFactory; this.openCodeRuntimes = new Map();
+    // Codex shares one app-server; the other providers run one process per active chat.
+    this.chatFactories = { opencode: openCodeFactory, claude: claudeFactory }; this.chatRuntimes = new Map(); this.catalogs = new Map();
     codex.on('message', message => { this.onCodex(message).catch(error => this.emit('serviceError', error)); });
     codex.on('exit', () => {
       for (const session of this.sessions.values()) {
@@ -226,37 +230,42 @@ export class SidebarService extends EventEmitter {
 
   provider(session) { return session?.provider || 'codex'; }
   checkProvider(provider) {
-    if (!['codex', 'opencode'].includes(provider)) throw new Error('Nhà cung cấp không được hỗ trợ.');
+    if (!Object.hasOwn(PROVIDERS, provider)) throw new Error('Nhà cung cấp không được hỗ trợ.');
     return provider;
   }
   runtime(session) {
-    if (this.provider(session) === 'codex') return this.codex;
+    const provider = this.provider(session);
+    if (provider === 'codex') return this.codex;
     const key = session.key + '\n' + session.chatId;
-    let runtime = this.openCodeRuntimes.get(key);
+    let runtime = this.chatRuntimes.get(key);
     if (!runtime || runtime.closed) {
-      const cwd = path.join(this.stateDir, 'workspace/opencode', createHash('sha256').update(key).digest('hex'));
-      runtime = this.openCodeFactory(cwd, { instructions: notebookInstructions(session.key, 'opencode') });
+      const cwd = path.join(this.stateDir, 'workspace', provider, createHash('sha256').update(key).digest('hex'));
+      runtime = this.chatFactories[provider](cwd, { instructions: notebookInstructions(session.key, provider) });
       runtime.on('message', message => { this.onCodex(message, runtime).catch(error => this.emit('serviceError', error)); });
       runtime.on('exit', () => {
-        if (this.provider(session) !== 'opencode' || session.chatId !== key.split('\n').at(-1)) return;
+        if (this.provider(session) !== provider || session.chatId !== key.split('\n').at(-1)) return;
         session.resumed = false;
         if (session.busy) {
           session.busy = false; session.turnId = null;
           const work = finishTurnWork(session, 'interrupted');
           if (work) this.push(session, 'work', { message: work });
-          this.push(session, 'error', { message: 'OpenCode đã ngắt kết nối. Gửi lại tin nhắn để kết nối lại.' });
+          this.push(session, 'error', { message: PROVIDERS[provider] + ' đã ngắt kết nối. Gửi lại tin nhắn để kết nối lại.' });
           this.publish(session, { includeMessages: true });
         }
       });
-      this.openCodeRuntimes.set(key, runtime);
+      this.chatRuntimes.set(key, runtime);
     }
     return runtime;
   }
   catalog(provider = 'codex') {
     this.checkProvider(provider);
     if (provider === 'codex') return this.codex;
-    if (!this.openCodeCatalog || this.openCodeCatalog.closed) this.openCodeCatalog = this.openCodeFactory(path.join(this.stateDir, 'workspace/opencode-catalog'), { catalog: true });
-    return this.openCodeCatalog;
+    let catalog = this.catalogs.get(provider);
+    if (!catalog || catalog.closed) {
+      catalog = this.chatFactories[provider](path.join(this.stateDir, `workspace/${provider}-catalog`), { catalog: true });
+      this.catalogs.set(provider, catalog);
+    }
+    return catalog;
   }
   async models(provider = 'codex') { return (await this.catalog(provider).request('model/list', {})).data; }
   async account(provider = 'codex') {
@@ -468,8 +477,8 @@ export class SidebarService extends EventEmitter {
       const archive = !reuseBlank && !closingInactive && !discardBlank;
       await this.store.commitChat(session, candidate, checkBinding, { archive });
       if (!closingInactive) {
-        const previousRuntime = this.openCodeRuntimes.get(session.key + '\n' + session.chatId);
-        previousRuntime?.close(); this.openCodeRuntimes.delete(session.key + '\n' + session.chatId);
+        const previousRuntime = this.chatRuntimes.get(session.key + '\n' + session.chatId);
+        previousRuntime?.close(); this.chatRuntimes.delete(session.key + '\n' + session.chatId);
       }
       this.threadSessions.delete(session.threadId);
       Object.assign(session, { chatId: candidate.chatId, chatTabs: candidate.chatTabs, nextChatNumber: candidate.nextChatNumber,
@@ -533,8 +542,8 @@ export class SidebarService extends EventEmitter {
       .sort((a, b) => (b.lastAccess || 0) - (a.lastAccess || 0));
     for (const session of idle.slice(this.idleHistoryLimit)) {
       const runtimeKey = session.key + '\n' + session.chatId;
-      this.openCodeRuntimes.get(runtimeKey)?.close(); this.openCodeRuntimes.delete(runtimeKey);
-      if (this.provider(session) === 'opencode') session.resumed = false;
+      this.chatRuntimes.get(runtimeKey)?.close(); this.chatRuntimes.delete(runtimeKey);
+      if (this.provider(session) !== 'codex') session.resumed = false;
       session.messages = undefined; session.workGroupId = null;
     }
   }
@@ -869,7 +878,7 @@ export class SidebarService extends EventEmitter {
       if (session) this.threadSessions.set(params.threadId, session);
     }
     if (session && ((this.provider(session) === 'codex') !== (runtime === this.codex))) session = undefined;
-    if (session && runtime !== this.codex && runtime !== this.openCodeRuntimes.get(session.key + '\n' + session.chatId)) session = undefined;
+    if (session && runtime !== this.codex && runtime !== this.chatRuntimes.get(session.key + '\n' + session.chatId)) session = undefined;
     if (session && !session.messages) return;
     // A selected archived thread is dormant until the user actually sends again.
     // Ignore late notifications from its previous activation, including A→B→A.
@@ -1018,7 +1027,8 @@ export class SidebarService extends EventEmitter {
       if (params.turn.status === 'failed') this.push(session, 'error', { message: params.turn.error?.message || 'Lượt trả lời thất bại.' });
       this.push(session, 'activity', { message: params.turn.status === 'interrupted' ? 'Đã dừng' : 'Sẵn sàng' });
       this.publish(session, { includeMessages: true }); await this.save(session);
-    } else if (method === 'error') this.push(session, 'error', { message: params.error?.message || params.message || 'Codex gặp lỗi.' });
+    } else if (method === 'notice') this.push(session, 'activity', { message: params.message });
+    else if (method === 'error') this.push(session, 'error', { message: params.error?.message || params.message || 'Codex gặp lỗi.' });
   }
 
   close() {
@@ -1026,11 +1036,11 @@ export class SidebarService extends EventEmitter {
     this.attachments.close();
     for (const session of this.sessions.values()) session.worker?.close();
     this.codex.close();
-    this.openCodeCatalog?.close();
-    for (const runtime of this.openCodeRuntimes.values()) runtime.close();
+    for (const catalog of this.catalogs.values()) catalog.close();
+    for (const runtime of this.chatRuntimes.values()) runtime.close();
     this.closePromise = Promise.allSettled([...this.sessions.values()].map(session => session.loading).filter(Boolean))
       .then(() => Promise.allSettled([...this.sessions.values()].map(session => session.chatChange).filter(Boolean)))
-      .then(() => Promise.allSettled([...this.openCodeRuntimes.values()].map(runtime => runtime.turnTask).filter(Boolean)))
+      .then(() => Promise.allSettled([...this.chatRuntimes.values()].map(runtime => runtime.turnTask).filter(Boolean)))
       .then(() => Promise.allSettled([...this.toolRequests]))
       .then(() => this.loaded && this.dirty ? this.save(undefined, { dirtyOnly: true }) : this.saveChain)
       .catch(error => this.emit('serviceError', error));

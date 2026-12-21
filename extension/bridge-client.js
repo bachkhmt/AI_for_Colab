@@ -36,6 +36,8 @@ export class BridgeClient extends EventTarget {
     this.supportsProjectChats = capabilities?.projectChats === 2;
     this.supportsChatClose = capabilities?.chatClose === true;
     this.supportsProviders = capabilities?.providers === true;
+    // Bridges older than the Claude provider do not send a list.
+    this.providers = capabilities?.providerList || ['codex', 'opencode'];
     this.managed = capabilities?.managed === true;
     this.connected = true;
   }
