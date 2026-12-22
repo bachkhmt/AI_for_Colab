@@ -146,6 +146,9 @@ test('Claude Code sessions of one project are listed newest first with their own
   await save(3, image.lines, { time: 300 });
   const moved = transcript(root); moved.user('Moved here');
   await save(4, [...moved.lines, { type: 'relocated', relocatedCwd: directory }], { time: 50 });
+  // Work continued in a worktree that may be gone; the chat still belongs to this project.
+  const worktree = transcript(directory); worktree.user('Moved to a worktree'); worktree.answer('Done');
+  await save(10, [...worktree.lines, { type: 'relocated', relocatedCwd: path.join(directory, '.claude/worktrees/x') }], { time: 40 });
   // Left out: another project with the same encoded name, scripted runs, links and other files.
   const other = transcript(path.join(root, 'my/repo')); other.user('Other project'); other.user('Moved', { cwd: directory }); await save(5, other.lines);
   const scripted = transcript(directory, { entrypoint: 'sdk-cli' }); scripted.user('Scripted'); await save(6, scripted.lines);
@@ -154,7 +157,9 @@ test('Claude Code sessions of one project are listed newest first with their own
   if (process.platform !== 'win32') await symlink(outside, path.join(folder, uuid(7) + '.jsonl'));
   await writeFile(path.join(folder, 'notes.jsonl'), '{}'); await writeFile(path.join(folder, uuid(8) + '.jsonl'), '');
   assert.deepEqual(await listClaudeChats(directory, { env }), [
-    { id: uuid(3), title: 'Look at this' }, { id: uuid(2), title: 'Fix the parser' }, { id: uuid(1), title: 'Named chat' }, { id: uuid(4), title: 'Moved here' }]);
+    { id: uuid(3), title: 'Look at this' }, { id: uuid(2), title: 'Fix the parser' }, { id: uuid(1), title: 'Named chat' }, { id: uuid(4), title: 'Moved here' },
+    { id: uuid(10), title: 'Moved to a worktree' }]);
+  assert.equal((await readClaudeTranscript(directory, uuid(10), { env })).length, 2);
   if (process.platform !== 'win32') await assert.rejects(readClaudeTranscript(directory, uuid(7), { env }), /Không tìm thấy/);
   for (const id of [5, 6, 9]) await assert.rejects(readClaudeTranscript(directory, uuid(id), { env }), /Không tìm thấy/);
   for (const id of ['../outside', undefined, uuid(1) + '/x']) await assert.rejects(readClaudeTranscript(directory, id, { env }), /hợp lệ/);

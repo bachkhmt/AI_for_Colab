@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width">
+  <title>Cho phép micro · Codex for Colab</title>
+  <link rel="stylesheet" href="sidepanel.css">
+  <link rel="stylesheet" href="microphone.css">
+</head>
+<body>
+  <main class="microphone-page">
+    <h1>Cho phép dùng micro</h1>
+    <p>Sidebar cần quyền micro để bạn đọc tin nhắn thay vì gõ. Chrome chỉ hỏi được ở cửa sổ này.</p>
+    <p>Micro chỉ bật khi bạn bấm nút micro. Chrome gửi âm thanh tới dịch vụ nhận giọng nói của Google để đổi thành chữ. Tiện ích không lưu âm thanh.</p>
+    <p id="status" class="microphone-status" role="status">Chọn <b>Cho phép</b> trong hộp thoại của Chrome.</p>
+    <div class="microphone-actions">
+      <button id="retry" type="button" class="secondary" hidden>Hỏi lại</button>
+      <button id="settings" type="button" class="secondary" hidden>Mở cài đặt quyền</button>
+    </div>
+  </main>
+  <script type="module" src="microphone.js"></script>
+</body>
+</html>

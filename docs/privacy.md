@@ -11,6 +11,12 @@ Ngày đối chiếu mã nguồn ban đầu: 05/11/2026; bổ sung macOS ngày 0
 
 Mã bridge/extension hiện tại không có endpoint telemetry của tác giả. Điều này không có nghĩa Codex CLI, OpenCode, plugin, Google và nhà cung cấp model không tạo log hoặc thu thập dữ liệu riêng. Các kết nối tới dịch vụ bên ngoài do những thành phần đó quản lý.
 
+## Nhập bằng giọng nói
+
+Micro chỉ bật khi bạn bấm nút micro trong ô chat, và tắt khi bạn dừng, gửi, gõ phím, đổi chat, ẩn sidebar hoặc im lặng khoảng 1 phút. Trong lúc nghe, Chrome gửi âm thanh tới dịch vụ nhận giọng nói của Google để đổi thành chữ; việc xử lý theo chính sách của Google. Tiện ích và bridge không nhận, không lưu file âm thanh. Chữ nhận được nằm trong ô chat như bản nháp và chỉ được gửi tới nhà cung cấp AI khi bạn bấm gửi.
+
+Quyền micro thuộc về tiện ích trong Chrome. Thu hồi tại phần cài đặt trang của tiện ích trong Chrome.
+
 ## File đính kèm
 
 Ảnh hợp lệ được chuyển dưới dạng ảnh tới model. Các file khác được trích xuất thành bản xem trước văn bản có giới hạn; ZIP gồm danh sách file và một số trích đoạn. Notebook đính kèm bỏ output và ảnh nhúng khỏi bản xem trước. Không chạy code, macro hoặc nội dung file để trích xuất.

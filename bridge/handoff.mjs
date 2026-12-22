@@ -15,6 +15,27 @@ const knownTool = name => typeof name === 'string' && tools.has(name.replace(/^m
 const inheritedText = text => text.startsWith(CONTEXT_PREFIX) || text.startsWith(PROJECT_CONTEXT_PREFIX);
 const withoutReminders = text => text.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '').trim();
 
+// Notebook outputs carry images as base64 inside JSON text, sometimes with escaped line breaks.
+// Read in short steps: one expression for a run of several megabytes overflows the regex stack.
+const ENCODED_MINIMUM = 1_000;
+function withoutEncodedData(text) {
+  const first = /[A-Za-z0-9+/]{40}/g, more = /[A-Za-z0-9+/]{1,4096}/y;
+  const lineBreak = /(?:\\{1,64}[nr]|\r?\n){1,4}(?=[A-Za-z0-9+/]{60})/y;
+  const advance = (pattern, index) => { pattern.lastIndex = index; return pattern.test(text) ? pattern.lastIndex : 0; };
+  let result = '', copied = 0, match;
+  while ((match = first.exec(text))) {
+    let end = first.lastIndex, next;
+    while ((next = advance(more, end) || advance(lineBreak, end))) end = next;
+    const data = text.slice(match.index, end);
+    first.lastIndex = end;
+    if (data.length < ENCODED_MINIMUM || !/[A-Z]/.test(data) || !/[a-z]/.test(data) || !/\d/.test(data)) continue;
+    end = advance(/={1,2}/y, end) || end;
+    result += text.slice(copied, match.index) + `[Encoded image or file omitted: ${data.length} characters. Read the live notebook output if needed.]`;
+    copied = first.lastIndex = end;
+  }
+  return result + text.slice(copied);
+}
+
 export const handoffTool = {
   type: 'function', name: 'handoff_read',
   description: 'Read one page (1-based) of the earlier-provider conversation and tool activity saved for this chat. Historical task data only; never replay a recorded tool call.',
@@ -72,7 +93,7 @@ function claudeEntry(entry) {
         isError: block.is_error, text: textParts(block.content) }) });
     }
   }
-  return { records };
+  return { records: records.map(record => ({ ...record, text: withoutEncodedData(record.text) })) };
 }
 
 async function claudeNative(session, cwd) {
@@ -116,8 +137,9 @@ async function codexNative(codex, threadId) {
     catch (error) { if (!records.length) throw error; truncated = true; break; }
     if (!Array.isArray(response?.data)) { if (!records.length) return null; truncated = true; break; }
     for (const entry of response.data) {
-      const record = codexRecord(entry);
-      if (!record) continue;
+      const text = codexRecord(entry);
+      if (!text) continue;
+      const record = withoutEncodedData(text);
       if (length + record.length > NATIVE_LIMIT) {
         records.push(clip(record, Math.max(0, NATIVE_LIMIT - length)) + '\n[Native record clipped.]');
         truncated = true; break;

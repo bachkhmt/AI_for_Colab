@@ -724,6 +724,7 @@ export class SidebarService extends EventEmitter {
   snapshot(session, { includeMessages = true } = {}) {
     const { key, title, threadId, model, effort, allowExecution, connected, busy } = session;
     return { key, title, threadId, model, effort, provider: this.provider(session), allowExecution, connected, busy,
+      busySince: busy ? session.busySince ?? null : null,
       chatId: session.chatId, chatTabs: session.chatTabs, chatGeneration: session.chatGeneration,
       hiddenChatTabs: session.hiddenChatTabs || [],
       projectDir: session.projectDir || null,
@@ -1007,7 +1008,7 @@ export class SidebarService extends EventEmitter {
     }
     const files = decodeAttachments(attachments);
     if (!text.trim() && !files.length) throw new Error('Nhập tin nhắn hoặc đính kèm file.');
-    session.busy = true;
+    session.busy = true; session.busySince = Date.now();
     session.pendingSend = true;
     const userMessage = { id: crypto.randomUUID(), role: 'user', text: text.trim() };
     if (files.length) userMessage.attachments = files.map(({ name, bytes }) => ({ name, size: bytes.length }));
@@ -1218,6 +1219,7 @@ export class SidebarService extends EventEmitter {
     }
     if (!session) return;
     if (method === 'turn/started') {
+      if (!session.busy) session.busySince = Date.now();
       session.busy = true; session.turnId = params.turn.id; session.turnStartedAt = Date.now(); session.workGroupId = null;
       this.publish(session);
     }

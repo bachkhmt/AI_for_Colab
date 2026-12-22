@@ -465,6 +465,13 @@ main {
 .code-block :is(.hljs-comment, .hljs-quote) { color: var(--syntax-comment); }
 
 .composer-area { flex: none; padding: 0 var(--gutter) 10px; }
+.working { display: flex; align-items: center; gap: 9px; margin-bottom: 8px; padding: 8px 11px; border-radius: 10px; background: var(--prompt-bg); color: var(--prompt-ink); font-size: 13px; }
+.working-spinner { flex: none; width: 14px; height: 14px; border: 2px solid color-mix(in srgb, var(--send-bg) 28%, transparent); border-top-color: var(--send-bg); border-radius: 50%; animation: working-spin .8s linear infinite; }
+.working-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.working-time { flex: none; font-variant-numeric: tabular-nums; font-size: 12px; }
+.working[data-offline] { background: var(--error-bg); color: var(--error); }
+.working[data-offline] .working-spinner { border-color: transparent; border-top-color: currentColor; }
+@keyframes working-spin { to { transform: rotate(1turn); } }
 .composer {
   padding: 9px;
   border: 1px solid var(--control);
@@ -515,6 +522,9 @@ textarea {
   background: transparent;
   font-size: 14px;
 }
+.voice-button[aria-pressed="true"] { background: var(--error-bg); color: var(--error); }
+.voice-status { display: flex; align-items: center; gap: 6px; margin: 4px 3px 0; color: var(--muted); font-size: 12px; }
+.voice-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--error); animation: pulse 1.2s infinite; }
 .composer-bottom {
   position: relative;
   display: flex;
@@ -689,5 +699,5 @@ textarea {
   .notebook-icon { display: none; }
 }
 @media (prefers-reduced-motion: reduce) {
-  .activity.busy .activity-dot { animation: none; }
+  .activity.busy .activity-dot, .voice-dot, .working-spinner { animation: none; }
 }

@@ -3,9 +3,10 @@ import { renderMarkdown } from './render.js';
 import { acceptedExtensions, attachmentKind, MAX_FILES, MAX_FILE_BYTES } from './attachment-formats.js';
 import { CONNECTION_REQUEST_TIMEOUT_MS } from './connection-policy.js';
 import { renderChatTabs } from './chat-tabs.js';
-import { renderWorkLog } from './work-log.js';
+import { renderWorkLog, workDuration } from './work-log.js';
 import { applyWorkDelta } from './work-delta.js';
 import { BridgeLauncher } from './bridge-launcher.js';
+import { VoiceInput } from './voice-input.js';
 
 const $ = id => document.getElementById(id);
 const panelTabId = Number(new URLSearchParams(location.search).get('tabId') ?? -1);
@@ -39,6 +40,13 @@ const launcher = new BridgeLauncher({ onChange: () => {
   updateControls();
 } });
 
+const voice = new VoiceInput({ prompt: $('prompt'), onChange: updateVoice, onEnd: ({ error: failure, silent }) => {
+  if (failure) error(failure);
+  else if (silent) activity('Chưa nghe thấy giọng nói · Bấm nút micro để thử lại');
+} });
+let voiceRequest, microphoneWindow;
+let workingTimer, workingSince, lastDeltaAt = 0;
+
 function identity(url) {
   try { const value = new URL(url); return value.origin === 'https://colab.research.google.com' && /^\/(drive|github|gist|notebooks)\/.+/.test(value.pathname) ? value.origin + value.pathname : null; } catch { return null; }
 }
@@ -58,6 +66,7 @@ function chatScope() { return { chatId: session?.chatId, chatGeneration: session
 function requestChat(method, params = {}, timeout) { return client.request(method, { ...params, ...chatScope() }, timeout); }
 
 function saveDraft(key) {
+  endVoice();
   drafts.set(key, { text: $('prompt').value, attachments, model: pendingModel, effort: pendingEffort,
     start: $('prompt').selectionStart, end: $('prompt').selectionEnd });
 }
@@ -73,6 +82,7 @@ function moveReplacedDraft(next) {
 }
 
 function restoreDraft(key) {
+  endVoice();
   const draft = drafts.get(key);
   $('prompt').value = draft?.text || '';
   $('prompt').setSelectionRange(draft?.start || 0, draft?.end || 0);
@@ -92,6 +102,7 @@ function scheduleMessageRender(id) {
     const ids = [...pendingRenders];
     pendingRenders.clear();
     if (session?.key !== key || notebook?.key !== key || session?.chatId !== chatId) return;
+    updateWorking();
     const conversation = $('conversation');
     const nearBottom = conversation.scrollHeight - conversation.scrollTop - conversation.clientHeight < 90;
     for (const messageId of ids) {
@@ -264,8 +275,83 @@ function updateSendButton() {
   if (button.disabled !== disabled) button.disabled = disabled;
 }
 
+function updateVoice() {
+  const listening = voice.active;
+  $('voice').setAttribute('aria-pressed', String(listening));
+  $('voice').title = listening ? 'Dừng nghe (Esc)' : 'Đọc tin nhắn bằng tiếng Việt · Chrome gửi âm thanh tới Google để đổi thành chữ';
+  $('voice-status').hidden = !listening;
+  updateSendButton();
+}
+
+// Ends dictation, also when it is still waiting for the permission check.
+function endVoice() { voiceRequest = undefined; voice.finish(); }
+
+async function openMicrophoneWindow() {
+  // A separate window keeps the Colab tab, and this panel with its notebook connection, in view.
+  if (microphoneWindow !== undefined && await chrome.windows.update(microphoneWindow, { focused: true }).then(() => true, () => false)) return;
+  microphoneWindow = (await chrome.windows.create({ url: 'microphone.html', type: 'popup', width: 480, height: 460 })).id;
+}
+
+async function toggleVoice() {
+  if (voice.active) { $('prompt').focus(); voice.stop(); return; }
+  if (voiceRequest) { voiceRequest = undefined; return; }
+  const request = voiceRequest = {};
+  $('error').hidden = true;
+  const permission = await navigator.permissions.query({ name: 'microphone' }).catch(() => null);
+  if (voiceRequest !== request) return;
+  voiceRequest = undefined;
+  if (!permission || permission.state === 'granted') { voice.start(); return; }
+  permission.onchange = () => {
+    if (permission.state !== 'granted') return;
+    permission.onchange = null;
+    activity('Đã cho phép micro · Bấm nút micro để nói');
+  };
+  activity('Cho phép micro trong cửa sổ vừa mở, rồi bấm lại nút micro');
+  try { await openMicrophoneWindow(); } catch (err) { error(err.message); }
+}
+
+// The step that runs now, from the newest turn only.
+function runningStep() {
+  for (let index = session.messages.length - 1; index >= 0; index--) {
+    const message = session.messages[index];
+    if (message.role === 'user') return;
+    const entry = message.role === 'activity' && message.status === 'running' && message.entries?.findLast(item => item.status === 'running');
+    if (entry) return entry.label.startsWith('Công cụ') ? 'dùng ' + entry.label.toLowerCase() : entry.label.charAt(0).toLowerCase() + entry.label.slice(1);
+  }
+}
+
+function workingLabel() {
+  if (session?.busy || session?.pendingTools) {
+    if (!client?.connected) return launcher.paused || bridgeOperation === 'stopping' ? '' : 'Mất kết nối với bridge · Đang nối lại…';
+    if (!session.busy) return 'Đang chờ công cụ notebook kết thúc…';
+    const step = runningStep(), last = session.messages.at(-1);
+    return providerName() + ' đang ' + (step || (last?.role === 'assistant' && Date.now() - lastDeltaAt < 3000 ? 'viết câu trả lời' : 'suy nghĩ')) + '…';
+  }
+  return sending ? 'Đang gửi tin nhắn…' : connecting ? 'Đang kết nối notebook…' : '';
+}
+
+// Always visible above the message box while something runs, also when the chat is scrolled up.
+function updateWorking() {
+  clearTimeout(workingTimer);
+  const bar = $('working'), label = workingLabel();
+  if (bar.hidden !== !label) {
+    const conversation = $('conversation');
+    const nearBottom = conversation.scrollHeight - conversation.scrollTop - conversation.clientHeight < 90;
+    bar.hidden = !label;
+    if (nearBottom) conversation.scrollTop = conversation.scrollHeight;
+  }
+  if (!label) { workingSince = undefined; return; }
+  workingSince ??= Date.now();
+  if ($('working-label').textContent !== label) { $('working-label').textContent = label; $('working-label').title = label; }
+  bar.toggleAttribute('data-offline', Boolean(session?.busy || session?.pendingTools) && !client?.connected);
+  // The bridge knows when the turn began, also after the sidebar was reopened.
+  $('working-time').textContent = workDuration(Math.floor((Date.now() - ((session?.busy && session.busySince) || workingSince)) / 1000) * 1000);
+  workingTimer = setTimeout(updateWorking, 1000);
+}
+
 function updateControls() {
   const ready = isReady();
+  updateWorking();
   updateSendButton();
   $('send').hidden = !!session?.busy;
   $('stop').hidden = !session?.busy;
@@ -292,6 +378,8 @@ function updateControls() {
       (session.handoff.incomplete ? ' Một phần lịch sử cũ có thể thiếu.' : '');
   }
   $('attach').disabled = sending;
+  // Opening a chat restores its draft, which would replace words dictated before that.
+  $('voice').disabled = !session;
   for (const button of document.querySelectorAll('[data-provider]')) {
     button.setAttribute('aria-pressed', String(button.dataset.provider === provider()));
     button.disabled = !ready || !client?.supportsProviders || !client.providers.includes(button.dataset.provider) || sending || connecting || session?.busy || session?.pendingTools;
@@ -622,7 +710,7 @@ async function connectBridge({ autoStart = true, manual = false } = {}) {
       let message = session.messages.find(item => item.id === event.id);
       if (!message) { message = { id: event.id, role: 'assistant', text: '' }; session.messages.push(message); }
       streamingMessages.add(message);
-      message.text += event.delta;
+      message.text += event.delta; lastDeltaAt = Date.now();
       if (session.messages.length > 300) {
         const removed = session.messages.splice(0, session.messages.length - 300);
         for (const item of removed) { rendered.get(item.id)?.remove(); rendered.delete(item.id); }
@@ -667,6 +755,7 @@ async function connectBridge({ autoStart = true, manual = false } = {}) {
 $('chat-form').addEventListener('submit', async event => {
   event.preventDefault();
   if ($('send').disabled) return;
+  endVoice();
   const prompt = $('prompt');
   const draft = prompt.value;
   const key = notebook.key;
@@ -711,6 +800,16 @@ $('chat-form').addEventListener('submit', async event => {
   }
 });
 $('prompt').addEventListener('input', updateSendButton);
+$('voice').hidden = !voice.supported;
+$('voice').addEventListener('click', toggleVoice);
+document.addEventListener('keydown', event => {
+  if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || !voice.active) return;
+  event.preventDefault();
+  voice.stop();
+});
+// The microphone never stays on behind a hidden sidebar.
+document.addEventListener('visibilitychange', () => { if (document.hidden) endVoice(); });
+window.addEventListener('pagehide', endVoice);
 for (const button of document.querySelectorAll('[data-provider]')) button.addEventListener('click', async () => {
   const selected = button.dataset.provider;
   if (selected === provider() || changingChat) return;
@@ -831,6 +930,7 @@ async function changeChat(method, targetChatId, params = {}) {
 $('new-chat').addEventListener('click', () => changeChat('chat/new'));
 $('handoff-chat').addEventListener('click', async () => {
   if ($('handoff-chat').disabled) return;
+  endVoice();
   const target = handoffTarget(), notebookKey = notebook?.key;
   const text = $('prompt').value, files = [...attachments];
   $('error').hidden = true;
@@ -976,6 +1076,7 @@ $('colab-permissions').addEventListener('click', () => chrome.tabs.create({ url:
 $('dismiss-error').addEventListener('click', () => { $('error').hidden = true; });
 for (const button of document.querySelectorAll('[data-prompt]')) {
   button.addEventListener('click', () => {
+    endVoice();
     const prompt = $('prompt');
     prompt.focus();
     prompt.select();

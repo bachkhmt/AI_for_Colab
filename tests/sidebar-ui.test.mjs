@@ -14,7 +14,7 @@ const messages = count => Array.from({ length: count }, (_, index) => ({
   id: String(index), role: index % 2 ? 'assistant' : 'user', text: 'Message ' + index,
 }));
 
-async function panel(t, history = messages(2), { offline = false, autoStart = true, paused = false, legacyPause = false, nativeError, providers = false, providerList, projectChats = false, chatClose = true, folderDialog = false, projectProviders, providerHandoff = false } = {}) {
+async function panel(t, history = messages(2), { offline = false, autoStart = true, paused = false, legacyPause = false, nativeError, providers = false, providerList, projectChats = false, chatClose = true, folderDialog = false, projectProviders, providerHandoff = false, microphone } = {}) {
   const page = await browser.newPage({ viewport: { width: 390, height: 820 } });
   page.setDefaultTimeout(3000);
   t.after(() => page.close());
@@ -70,6 +70,22 @@ async function panel(t, history = messages(2), { offline = false, autoStart = tr
       return originalTimeout(callback, milliseconds, ...args);
     };
   }, { url: alpha, autoStart, paused, legacyPause });
+  if (microphone !== undefined) await page.addInitScript(state => {
+    window.recognitions = []; window.openedWindows = []; window.microphone = { state, onchange: null };
+    window.SpeechRecognition = window.webkitSpeechRecognition = state === null ? undefined : class {
+      calls = [];
+      start() { this.calls.push('start'); window.recognitions.push(this); }
+      stop() { this.calls.push('stop'); }
+      abort() { this.calls.push('abort'); }
+      say(...chunks) { this.onresult({ resultIndex: chunks.length - 1, results: chunks.map(transcript => [{ transcript }]) }); }
+      end(error) { if (error) this.onerror({ error }); this.onend(); }
+    };
+    navigator.permissions.query = async () => { await window.permissionDelay; return window.microphone; };
+    window.chrome.windows = {
+      create: async options => { window.openedWindows.push(options); return { id: window.openedWindows.length }; },
+      update: async (id, options) => { window.openedWindows.push({ id, ...options }); return { id }; },
+    };
+  }, microphone);
   await page.route('http://sidebar.test/**', async route => {
     const filename = new URL(route.request().url()).pathname.slice(1);
     const contentType = { css: 'text/css', js: 'text/javascript', html: 'text/html' }[filename.split('.').at(-1)];
@@ -1127,4 +1143,194 @@ test('the handoff button transfers chat context in both directions and prepares 
   assert.deepEqual(requests.filter(request => request.method === 'chat/handoff').map(({ params }) => [params.provider, params.notebookKey, params.chatId, params.chatGeneration]),
     [['claude', alpha, 'main', 0], ['codex', alpha, 'handoff-0', 1]]);
   assert.equal(requests.filter(request => request.method === 'send').length, 0);
+});
+
+const speak = (page, ...chunks) => page.evaluate(words => window.recognitions.at(-1).say(...words), chunks);
+const endSpeech = (page, error) => page.evaluate(reason => window.recognitions.at(-1).end(reason), error);
+const recognitionCount = page => page.evaluate(() => window.recognitions.length);
+async function listen(page) {
+  const count = await recognitionCount(page);
+  await page.getByRole('button', { name: 'Nhập bằng giọng nói' }).click();
+  await page.waitForFunction(before => window.recognitions.length > before, count);
+}
+const passMinute = page => page.evaluate(() => { const now = Date.now; const offset = 61_000; Date.now = () => now() + offset; });
+const listening = page => page.locator('#voice').getAttribute('aria-pressed');
+
+test('dictation appears in the message box while speaking, fits the existing draft and can be undone', async t => {
+  const { page, requests } = await panel(t, messages(2), { microphone: 'granted' });
+  const prompt = page.locator('#prompt');
+  await listen(page);
+  assert.deepEqual(await page.evaluate(() => { const { lang, continuous, interimResults } = window.recognitions[0]; return { lang, continuous, interimResults }; }),
+    { lang: 'vi-VN', continuous: true, interimResults: true });
+  assert.equal(await listening(page), 'true'); assert.equal(await page.locator('#voice-status').isVisible(), true);
+  await speak(page, 'đọc nốt', ' hiện'); assert.equal(await prompt.inputValue(), 'Đọc nốt hiện');
+  assert.equal(await page.locator('#send').isEnabled(), true);
+  await speak(page, 'đọc notebook hiện tại'); assert.equal(await prompt.inputValue(), 'Đọc notebook hiện tại', 'corrected words replace the earlier guess');
+  await page.locator('#voice').click(); await endSpeech(page);
+  assert.equal(await listening(page), 'false'); assert.equal(await page.locator('#voice-status').isVisible(), false);
+  assert.equal(await prompt.inputValue(), 'Đọc notebook hiện tại');
+  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+Z' : 'Control+Z');
+  assert.equal(await prompt.inputValue(), '');
+
+  await prompt.fill('Vẽ biểu đồ, rồi lưu'); await prompt.evaluate(box => box.setSelectionRange(3, 10));
+  await listen(page); await speak(page, 'bảng kết quả'); assert.equal(await prompt.inputValue(), 'Vẽ bảng kết quả, rồi lưu');
+  await prompt.press('Escape'); await speak(page, 'bảng kết quả tốt nhất'); await endSpeech(page);
+  assert.equal(await prompt.inputValue(), 'Vẽ bảng kết quả tốt nhất, rồi lưu', 'the last words arrive after stopping');
+  assert.equal(requests.some(request => request.method === 'send'), false);
+});
+
+test('sending while listening sends the visible words and ignores late ones', async t => {
+  const { page, requests } = await panel(t, messages(2), { microphone: 'granted' });
+  await listen(page); await speak(page, 'tóm tắt notebook'); await page.locator('#prompt').press('Enter');
+  await page.waitForFunction(() => document.querySelector('#prompt').value === '');
+  await speak(page, 'tóm tắt notebook này'); await endSpeech(page);
+  assert.equal(await page.locator('#prompt').inputValue(), ''); assert.equal(await listening(page), 'false');
+  assert.deepEqual(await page.evaluate(() => window.recognitions.map(item => item.calls)), [['start', 'abort']]);
+  assert.equal(requests.find(request => request.method === 'send').params.text, 'Tóm tắt notebook');
+});
+
+test('typing, an input method, moving the caret, hiding or switching notebooks ends dictation without overwriting', async t => {
+  const { page } = await panel(t, [], { microphone: 'granted' });
+  const prompt = page.locator('#prompt');
+  const ended = async (expected, late = 'đến muộn') => {
+    await speak(page, late); assert.equal(await prompt.inputValue(), expected); assert.equal(await listening(page), 'false');
+    assert.equal(await page.evaluate(() => window.recognitions.at(-1).calls.at(-1)), 'abort');
+  };
+  await listen(page); await speak(page, 'một'); await page.keyboard.type(' x'); await ended('Một x');
+  await prompt.fill(''); await listen(page); await speak(page, 'hai');
+  await prompt.evaluate(box => box.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }))); await ended('Hai');
+  await prompt.fill(''); await listen(page); await speak(page, 'ba bốn'); await prompt.evaluate(box => box.setSelectionRange(2, 2)); await ended('Ba bốn');
+  assert.equal(await prompt.evaluate(box => box.selectionStart), 2);
+  await prompt.fill(''); await listen(page);
+  await page.evaluate(() => { Object.defineProperty(document, 'hidden', { value: true, configurable: true }); document.dispatchEvent(new Event('visibilitychange')); delete document.hidden; });
+  await ended('');
+  // Both boxes are blank, so only the explicit end protects the other notebook.
+  await listen(page); await page.evaluate(url => window.switchNotebook(url), bravo); await ended('');
+});
+
+test('dictation started in one blank chat never reaches the next one', async t => {
+  const { page, handlers } = await panel(t, messages(2), { microphone: 'granted' });
+  handlers.set('chat/new', async (_params, state) => {
+    Object.assign(state, { chatId: 'next', threadId: null, messages: [], chatGeneration: 1, chatTabs: [{ id: 'main', title: 'Chat 1' }, { id: 'next', title: 'Chat 2' }] });
+    return { result: state };
+  });
+  await listen(page); await page.locator('#new-chat').click(); await page.waitForFunction(() => document.querySelectorAll('[role="tab"]').length === 2);
+  await speak(page, 'dành cho chat cũ'); await endSpeech(page);
+  assert.equal(await page.locator('#prompt').inputValue(), ''); assert.equal(await listening(page), 'false'); assert.equal(await recognitionCount(page), 1);
+});
+
+test('dictation continues after a browser time limit but not after long silence, an error or a stop', async t => {
+  const { page } = await panel(t, [], { microphone: 'granted' });
+  const prompt = page.locator('#prompt'), alert = page.locator('#error-text');
+  await listen(page); await speak(page, 'phần một'); await endSpeech(page);
+  assert.equal(await recognitionCount(page), 2); assert.equal(await listening(page), 'true');
+  await speak(page, 'phần hai'); assert.equal(await prompt.inputValue(), 'Phần một phần hai');
+  await page.evaluate(() => { window.recognitions[0].say('phiên cũ'); window.recognitions[0].end(); });
+  assert.equal(await prompt.inputValue(), 'Phần một phần hai'); assert.equal(await listening(page), 'true');
+  await endSpeech(page); assert.equal(await recognitionCount(page), 3);
+  // A pause to think keeps the microphone on; a minute of silence turns it off.
+  await endSpeech(page, 'no-speech'); await page.waitForFunction(() => window.recognitions.length === 4); assert.equal(await listening(page), 'true');
+  await passMinute(page); await endSpeech(page, 'no-speech'); assert.equal(await recognitionCount(page), 4); assert.equal(await listening(page), 'false');
+  assert.equal(await page.locator('#error').isVisible(), false); assert.equal(await prompt.inputValue(), 'Phần một phần hai');
+  await listen(page); await speak(page, 'phần'); await endSpeech(page, 'network');
+  assert.equal(await listening(page), 'true', 'a short network problem does not end dictation');
+  await page.waitForFunction(() => window.recognitions.length === 6); await speak(page, 'ba');
+  for (const count of [7, 8, 9]) { await endSpeech(page, 'network'); await page.waitForFunction(value => window.recognitions.length === value, count); }
+  await endSpeech(page, 'network'); assert.equal(await listening(page), 'false'); assert.match(await alert.textContent(), /Google/); assert.equal(await prompt.inputValue(), 'Phần một phần hai phần ba');
+  await listen(page); await endSpeech(page, 'not-allowed'); assert.match(await alert.textContent(), /quyền micro/);
+  await listen(page); await passMinute(page); await endSpeech(page, 'no-speech'); assert.match(await page.locator('#activity-text').textContent(), /Chưa nghe thấy/);
+  // A recognizer that never reports its end cannot keep the microphone on.
+  await listen(page); await page.locator('#voice').click(); assert.equal(await listening(page), 'true');
+  await speak(page, 'chữ cuối');
+  await page.waitForFunction(() => document.querySelector('#voice').getAttribute('aria-pressed') === 'false');
+  await page.keyboard.press(process.platform === 'darwin' ? 'Meta+Z' : 'Control+Z');
+  assert.equal(await prompt.inputValue(), 'Phần một phần hai phần ba', 'also undoable when the end never arrives');
+  assert.deepEqual(await page.evaluate(() => window.recognitions.at(-1).calls), ['start', 'stop', 'abort']);
+});
+
+test('dictation goes on while the assistant works, the bridge reconnects and an error is shown', async t => {
+  const { page, requests, states, emit, disconnect } = await panel(t, messages(2), { microphone: 'granted' });
+  const prompt = page.locator('#prompt'), state = states.get(alpha);
+  await listen(page); await speak(page, 'câu tiếp theo');
+  Object.assign(state, { busy: true, busySince: Date.now() });
+  emit({ type: 'state', session: state }); emit({ type: 'delta', id: 'live', delta: 'Đang trả lời' }); emit({ type: 'error', message: 'Lỗi thử' });
+  await page.locator('#error').waitFor();
+  await speak(page, 'câu tiếp theo dài'); assert.equal(await prompt.inputValue(), 'Câu tiếp theo dài');
+  await prompt.press('Enter'); assert.equal(requests.some(request => request.method === 'send'), false, 'nothing is sent during a turn');
+  assert.equal(await listening(page), 'true');
+  const binds = requests.filter(request => request.method === 'bind').length;
+  disconnect(); await page.getByText('Mất kết nối với bridge').waitFor();
+  await speak(page, 'câu tiếp theo dài hơn'); assert.equal(await listening(page), 'true');
+  state.busy = false; await page.evaluate(() => document.querySelector('#start-bridge').click());
+  await page.waitForFunction(() => document.querySelector('#bridge-status').textContent === 'Local' && document.querySelector('#working').hidden);
+  assert.ok(requests.filter(request => request.method === 'bind').length > binds);
+  await speak(page, 'câu tiếp theo dài hơn nữa'); assert.equal(await prompt.inputValue(), 'Câu tiếp theo dài hơn nữa');
+  assert.equal(await recognitionCount(page), 1, 'one uninterrupted recognition');
+  await prompt.press('Enter'); await page.waitForFunction(() => document.querySelector('#prompt').value === '');
+  assert.equal(requests.find(request => request.method === 'send').params.text, 'Câu tiếp theo dài hơn nữa'); assert.equal(await listening(page), 'false');
+});
+
+test('a status bar follows a turn from sending to the end and shows a lost connection', async t => {
+  const { page, states, handlers, emit, disconnect } = await panel(t, messages(60));
+  const bar = page.locator('#working'), label = page.locator('#working-label'), state = states.get(alpha);
+  const shows = text => page.waitForFunction(value => !document.querySelector('#working').hidden && document.querySelector('#working-label').textContent === value, text);
+  const update = change => { Object.assign(state, change); emit({ type: 'state', session: state }); };
+  assert.equal(await bar.isVisible(), false);
+  let accept; handlers.set('send', () => new Promise(resolve => { accept = resolve; }));
+  await page.locator('#prompt').fill('Vẽ biểu đồ'); await page.locator('#prompt').press('Enter'); await shows('Đang gửi tin nhắn…');
+  const work = { id: 'work', role: 'activity', text: '', revision: 1, status: 'running', startedAt: Date.now(),
+    entries: [{ id: 'run', kind: 'notebook', label: 'Chạy cell', detail: 'run_code_cell', status: 'running' }] };
+  update({ busy: true, busySince: Date.now() - 65_000, messages: [...state.messages, { id: 'ask', role: 'user', text: 'Vẽ biểu đồ' }] });
+  accept({ result: {} }); await shows('Codex đang suy nghĩ…');
+  assert.match(await page.locator('#working-time').textContent(), /^1 phút [5-9] giây$/, 'time counts from the start of the turn');
+  assert.equal(await page.locator('#conversation').evaluate(box => box.scrollHeight - box.scrollTop - box.clientHeight < 2), true, 'the newest message stays in view');
+  emit({ type: 'work', message: work }); await shows('Codex đang chạy cell…');
+  await page.locator('#conversation').evaluate(box => { box.scrollTop = 0; }); assert.equal(await bar.isVisible(), true);
+  await mkdir(new URL('../test-results/', import.meta.url), { recursive: true });
+  for (const width of [320, 390]) for (const colorScheme of ['light', 'dark']) {
+    await page.setViewportSize({ width, height: 700 }); await page.emulateMedia({ colorScheme });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    await page.locator('#conversation').evaluate(box => { box.scrollTop = box.scrollHeight; });
+    await page.screenshot({ path: fileURLToPath(new URL(`../test-results/working-${width}-${colorScheme}.png`, import.meta.url)) });
+  }
+  emit({ type: 'work', message: { ...work, revision: 2, entries: [{ ...work.entries[0], status: 'completed', durationMs: 10 }] } }); await shows('Codex đang suy nghĩ…');
+  emit({ type: 'delta', id: 'answer', delta: 'Đã vẽ' }); await shows('Codex đang viết câu trả lời…');
+  await page.waitForFunction(before => document.querySelector('#working-time').textContent !== before, await page.locator('#working-time').textContent());
+  disconnect(); await shows('Mất kết nối với bridge · Đang nối lại…'); assert.equal(await bar.getAttribute('data-offline'), '');
+  await page.evaluate(() => document.querySelector('#start-bridge').click());
+  await page.waitForFunction(() => /^Codex đang/.test(document.querySelector('#working-label').textContent) && !document.querySelector('#working').hasAttribute('data-offline'));
+  update({ busy: false, pendingTools: 1 }); await shows('Đang chờ công cụ notebook kết thúc…');
+  update({ pendingTools: 0 }); await bar.waitFor({ state: 'hidden' });
+  assert.equal(await label.isVisible(), false);
+});
+
+test('the microphone is requested in its own window and a pending request can be cancelled', async t => {
+  const { page } = await panel(t, [], { microphone: 'prompt' });
+  const button = page.locator('#voice');
+  await button.click(); await page.waitForFunction(() => window.openedWindows.length === 1);
+  assert.deepEqual(await page.evaluate(() => window.openedWindows[0]), { url: 'microphone.html', type: 'popup', width: 480, height: 460 });
+  await button.click(); await page.waitForFunction(() => window.openedWindows.length === 2);
+  assert.deepEqual(await page.evaluate(() => window.openedWindows[1]), { id: 1, focused: true });
+  assert.equal(await recognitionCount(page), 0); assert.equal(await listening(page), 'false');
+  await page.evaluate(() => { window.microphone.state = 'granted'; window.microphone.onchange(); });
+  assert.match(await page.locator('#activity-text').textContent(), /Đã cho phép micro/); assert.equal(await recognitionCount(page), 0, 'a grant alone never turns the microphone on');
+  await page.evaluate(() => { window.permissionDelay = new Promise(resolve => { window.allow = resolve; }); });
+  await button.click(); await button.click(); await page.evaluate(async () => { window.allow(); await window.permissionDelay; await new Promise(resolve => setTimeout(resolve, 20)); });
+  assert.equal(await recognitionCount(page), 0, 'a second click cancels a start that has not happened yet');
+  await page.locator('#prompt').evaluate(box => { box.value = 'a'.repeat(59_995); box.setSelectionRange(59_995, 59_995); });
+  await listen(page); await speak(page, 'rất nhiều chữ'); assert.equal((await page.locator('#prompt').inputValue()).length, 60_000);
+});
+
+test('the voice button is hidden without speech recognition and fits narrow light and dark panels', async t => {
+  const { page: plain } = await panel(t, [], { microphone: null });
+  assert.equal(await plain.locator('#voice').isVisible(), false);
+  const { page: offline } = await panel(t, [], { microphone: 'granted', offline: true, autoStart: false });
+  assert.equal(await offline.locator('#voice').isDisabled(), true, 'no chat is open yet');
+  const { page } = await panel(t, messages(2), { microphone: 'granted' });
+  await listen(page); await speak(page, 'đọc notebook và tóm tắt kết quả huấn luyện');
+  for (const width of [320, 390]) for (const colorScheme of ['light', 'dark']) {
+    await page.setViewportSize({ width, height: 700 }); await page.emulateMedia({ colorScheme });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    await page.screenshot({ path: fileURLToPath(new URL(`../test-results/voice-${width}-${colorScheme}.png`, import.meta.url)) });
+  }
 });

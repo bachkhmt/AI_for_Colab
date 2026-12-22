@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { randomBytes } from 'node:crypto';
 import { EventEmitter } from 'node:events';
 import { mkdtemp, mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { fileURLToPath } from 'node:url';
@@ -110,7 +111,9 @@ test('Claude quota handoff saves unfinished context, native results, actual prog
   await service.close();
   const { service: restored, session: current } = await create();
   assert.equal(current.chatId, targetId); assert.equal(current.handoff.pages.join(''), all);
+  const sentAt = Date.now();
   await restored.send(current, 'Continue unfinished work');
+  const { busySince } = restored.snapshot(current); assert.ok(busySince >= sentAt && busySince <= Date.now());
   assert.deepEqual(requests.slice(-3).map(item => item.method), ['thread/start', 'thread/inject_items', 'turn/start']);
   const start = requests.find(item => item.method === 'thread/start').params;
   assert.equal(start.cwd, project); assert.ok(start.dynamicTools.some(tool => tool.name === 'handoff_read'));
@@ -119,7 +122,7 @@ test('Claude quota handoff saves unfinished context, native results, actual prog
     turnId: current.turnId, tool: 'handoff_read', arguments: { page } } });
   await invoke(1); assert.equal(replies.at(-1).result.success, true); assert.match(replies.at(-1).result.contentItems[0].text, /Native full tool output/);
   await invoke(0); assert.equal(replies.at(-1).result.success, false);
-  await finishCodex(restored, current);
+  await finishCodex(restored, current); assert.equal(restored.snapshot(current).busySince, null);
   await restored.closeChat(current, previousId);
   assert.equal(current.handoff.pages.join(''), all, 'hiding an inactive tab preserves the active handoff');
   await restored.reset(current); assert.equal(current.handoff, undefined);
@@ -201,6 +204,35 @@ test('long history remains readable by bounded pages and short live context, inc
   assert.equal(readHandoffPage(handoff, { page: 1 }).text, handoff.pages[0]);
   assert.throws(() => readHandoffPage(handoff, { page: 1.5 }), /không hợp lệ/);
   assert.ok(handoffContext(handoff).length < 50_000); assert.match(handoffContext(handoff), /handoff_read/);
+});
+
+test('native history leaves out encoded images from cell outputs but keeps the text around them', async () => {
+  const image = randomBytes(30_000).toString('base64'), wrapped = image.match(/.{1,76}/g).join('\n');
+  const cells = JSON.stringify({ outputs: [{ data: { 'image/png': image, 'text/plain': ['<Figure size 640x480>'] } },
+    { data: { 'image/jpeg': wrapped } }, { text: 'accuracy 0.91 ' + 'a'.repeat(3_000) }] });
+  // Colab nests the notebook JSON as a string in the tool result.
+  const text = JSON.stringify({ result: cells });
+  const codex = { request: async method => method === 'thread/items/list' ? { data: [
+    { type: 'dynamicToolCall', tool: 'colab_call_tool', arguments: { name: 'run_code_cell' }, status: 'completed', success: true,
+      contentItems: [{ type: 'inputText', text }] }] } : { data: [] } };
+  const handoff = await createHandoff({ threadId: 'thread', messages: [{ role: 'user', text: 'Plot it' }] }, 'codex', { codex });
+  const all = handoff.pages.join('');
+  assert.equal(handoff.pages.length, 1); assert.equal(handoff.incomplete, false);
+  assert.equal(all.match(/Encoded image or file omitted/g).length, 2);
+  assert.ok(!all.includes(image.slice(100, 170)) && !all.includes(image.slice(20_000, 20_060)));
+  for (const kept of ['<Figure size 640x480>', 'accuracy 0.91', 'a'.repeat(3_000), 'run_code_cell']) assert.ok(all.includes(kept), kept.slice(0, 30));
+});
+
+test('a very large embedded file is left out without losing the rest of the native history', async () => {
+  const file = randomBytes(7_500_000).toString('base64');
+  for (const data of [file, file.match(/.{1,76}/g).join('\n')]) {
+    const codex = { request: async method => method === 'thread/items/list' ? { data: [
+      { type: 'dynamicToolCall', tool: 'colab_call_tool', arguments: {}, contentItems: [{ type: 'inputText', text: 'before ' + data + ' after' }] },
+      { type: 'agentMessage', text: 'Native answer' }] } : { data: [] } };
+    const handoff = await createHandoff({ threadId: 'thread', messages: [] }, 'codex', { codex });
+    assert.equal(handoff.pages.length, 1); assert.equal(handoff.incomplete, false);
+    assert.match(handoff.pages[0], /Native answer/); assert.match(handoff.pages[0], /before \[Encoded image or file omitted: \d{8} characters.*\].{0,80} after/);
+  }
 });
 
 test('Claude transcript skips inherited context wrapped in reminders and signals a broken parent chain', async t => {

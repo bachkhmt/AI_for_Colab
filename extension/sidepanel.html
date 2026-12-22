@@ -79,12 +79,19 @@
       <div id="messages" role="log" aria-live="polite" aria-relevant="additions"></div>
     </main>
     <footer class="composer-area">
+      <div id="working" class="working" hidden>
+        <span class="working-spinner" aria-hidden="true"></span>
+        <span id="working-label" class="working-label" role="status"></span>
+        <span id="working-time" class="working-time" aria-hidden="true"></span>
+      </div>
       <form id="chat-form" class="composer">
         <input id="file-picker" type="file" multiple hidden>
         <ul id="attachments" class="attachment-list" aria-label="File đính kèm" hidden></ul>
         <textarea id="prompt" rows="2" aria-label="Tin nhắn cho Codex" maxlength="60000"></textarea>
+        <p id="voice-status" class="voice-status" role="status" hidden><span class="voice-dot" aria-hidden="true"></span>Đang nghe… Bấm micro hoặc Esc để dừng</p>
         <div class="composer-bottom">
           <button id="attach" type="button" class="icon-button" aria-label="Đính kèm file" title="Đính kèm file · Tối đa 5 file, tổng 10 MB"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
+          <button id="voice" type="button" class="icon-button voice-button" aria-label="Nhập bằng giọng nói" aria-pressed="false" title="Đọc tin nhắn bằng tiếng Việt · Chrome gửi âm thanh tới Google để đổi thành chữ"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3m-3 0h6"/></svg></button>
           <button id="model-toggle" class="model-toggle" type="button" aria-controls="model-settings" aria-expanded="false">
             <span id="model-name">Model mặc định</span><span id="effort-name" hidden></span>
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>

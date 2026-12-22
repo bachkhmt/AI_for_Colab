@@ -79,10 +79,11 @@ async function readEdges(handle, size, directory, { boundSession = false, aliasD
   const tail = size > EDGE_BYTES ? parseLines(await readRange(handle, size - EDGE_BYTES, EDGE_BYTES)) : [];
   const entries = [...head, ...tail];
   if (boundSession) return sameDirectory(first?.cwd, directory) || entries.some(entry => sameDirectory(entry.relocatedCwd, directory)) ? entries : null;
-  // The encoded folder is still only a hint. Verify that the chat actually
-  // belonged to the associated old directory, and was not later moved elsewhere.
+  // The encoded folder is still only a hint. A chat that started here stays listed after it
+  // moves to a worktree, which can be deleted later. A chat from the associated old directory
+  // must not have been moved elsewhere.
   const relocated = entries.findLast(entry => typeof entry.relocatedCwd === 'string')?.relocatedCwd;
-  if (sameDirectory(relocated || first?.cwd, directory)) return entries;
+  if (sameDirectory(first?.cwd, directory) || sameDirectory(relocated, directory)) return entries;
   return aliasDirectory && sameDirectory(first?.cwd, aliasDirectory) && (!relocated || sameDirectory(relocated, aliasDirectory)) ? entries : null;
 }
 

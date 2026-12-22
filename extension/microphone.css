@@ -1,0 +1,6 @@
+.microphone-page { overflow: auto; max-width: 440px; margin: 0 auto; padding: 24px 20px; font-size: 14px; line-height: 1.5; }
+.microphone-page h1 { margin: 0 0 12px; font-size: 18px; }
+.microphone-page p { margin: 0 0 10px; color: var(--muted); }
+.microphone-page .microphone-status { padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: var(--surface); color: var(--ink); }
+.microphone-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.microphone-actions [hidden] { display: none; }
