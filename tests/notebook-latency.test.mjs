@@ -71,9 +71,9 @@ test('schema cache expires and fresh status discovery detects a lost connection'
   } finally { service.close(); }
 });
 
-test('one timeout disconnects only its notebook and subsequent calls fail without retry', async () => {
+test('a lost Colab tab disconnects only its notebook and subsequent calls fail without retry', async () => {
   const { service, session, workers, call } = fixture(async () => {
-    throw Object.assign(new Error('Timed out: tools/call'), { code: 'COLAB_TIMEOUT' });
+    throw Object.assign(new Error('Tab Colab đã đóng kết nối MCP.'), { code: 'COLAB_DISCONNECTED' });
   });
   try {
     const first = await call();
@@ -208,86 +208,46 @@ test('release during reconnect cannot open a browser or create another worker', 
   } finally { probe.resolve({ tools: [] }); service.close(); }
 });
 
-test('MCP transport timeouts returned as tool errors require reconnect', async () => {
-  const { service, session, workers, call } = fixture(async () => ({
-    isError: true, content: [{ type: 'text', text: 'MCP error -32001: Timed out while waiting for a response to ClientRequest.' }],
-  }));
-  try {
-    const result = await call();
-    assert.equal(result.success, false);
-    assert.match(result.contentItems[0].text, /Kết nối notebook/);
-    assert.equal(workers[0].closed, true);
-    assert.equal(session.connected, false);
-  } finally { service.close(); }
-});
-
 test('a slow get_cells image response can arrive after the ordinary read deadline', async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const worker = new ColabWorker('/unused');
   t.after(() => worker.close());
   const started = deferred();
-  const calls = [];
   const image = { type: 'image', mimeType: 'image/png', data: 'AQ==' };
   worker.rpc = {
     closed: false,
     request(_method, params, deadline) {
-      calls.push([params.name, params.timeoutMs, deadline]);
-      if (params.name !== 'get_cells') return Promise.resolve({ content: [] });
+      assert.equal(deadline, null, 'the worker owns the deadline');
       started.resolve();
       return new Promise(resolve => setTimeout(() => resolve({ content: [image] }), 25_000));
     },
     close() { this.closed = true; },
   };
-
   const read = worker.request('tools/call', { name: 'get_cells', arguments: { cellIndexStart: 3, cellIndexEnd: 3, includeOutputs: true } });
   await started.promise;
   t.mock.timers.tick(25_000);
   assert.deepEqual(await read, { content: [image] });
-  await worker.request('tools/call', { name: 'list_cells' });
-  assert.deepEqual(calls, [['get_cells', 90_000, 92_000], ['list_cells', 20_000, 22_000]]);
   assert.equal(worker.rpc.closed, false);
 });
 
-test('worker serializes dispatch so queued discovery cannot interrupt execution', async () => {
-  const worker = new ColabWorker('/unused', { timeouts: { discovery: 8, execution: 120 } });
+test('worker serializes dispatch so queued discovery waits for a short execution', async () => {
+  const worker = new ColabWorker('/unused');
   const execution = deferred();
   const writes = [];
   worker.rpc = {
     closed: false,
-    request: async (method, params, deadline) => {
-      writes.push({ method, params, deadline });
-      return method === 'tools/call' ? execution.promise : { tools: [] };
-    },
+    request: async method => { writes.push(method); return method === 'tools/call' ? execution.promise : { tools: [] }; },
     close() { this.closed = true; },
   };
   try {
     const running = worker.request('tools/call', { name: 'execute_cell', arguments: {} });
-    await new Promise(resolve => setImmediate(resolve));
     const queued = worker.request('tools/list');
     await new Promise(resolve => setImmediate(resolve));
-    assert.equal(writes.length, 1);
-    assert.equal(writes[0].params.timeoutMs, 120);
+    assert.deepEqual(writes, ['tools/call']);
     execution.resolve({ content: [] });
     await Promise.all([running, queued]);
-    assert.equal(writes[1].params.timeoutMs, 8);
-    assert.ok(writes[1].deadline > 8, 'JS fallback must leave Python time to cancel');
+    assert.deepEqual(writes, ['tools/call', 'tools/list']);
   } finally { execution.resolve({}); worker.close(); }
-});
-
-test('worker fallback closes a stuck process and queued requests never restart it', async () => {
-  const worker = new ColabWorker('/unused');
-  let writes = 0;
-  worker.rpc = {
-    closed: false,
-    request: async () => { writes++; throw Object.assign(new Error('Timed out'), { code: 'RPC_TIMEOUT' }); },
-    close() { this.closed = true; },
-  };
-  const results = await Promise.allSettled([worker.request('tools/list'), worker.request('tools/list')]);
-  assert.equal(results[0].status, 'rejected');
-  assert.equal(results[1].status, 'rejected');
-  assert.equal(worker.rpc.closed, true);
-  assert.equal(writes, 1);
-  await assert.rejects(worker.start(), /Kết nối notebook|closed|đóng/i);
 });
 
 test('queued operations recheck permission immediately before dispatch', async () => {

@@ -14,7 +14,7 @@ const messages = count => Array.from({ length: count }, (_, index) => ({
   id: String(index), role: index % 2 ? 'assistant' : 'user', text: 'Message ' + index,
 }));
 
-async function panel(t, history = messages(2), { offline = false, autoStart = true, paused = false, legacyPause = false, nativeError, providers = false, providerList, projectChats = false, chatClose = true } = {}) {
+async function panel(t, history = messages(2), { offline = false, autoStart = true, paused = false, legacyPause = false, nativeError, providers = false, providerList, projectChats = false, chatClose = true, folderDialog = false, projectProviders, providerHandoff = false } = {}) {
   const page = await browser.newPage({ viewport: { width: 390, height: 820 } });
   page.setDefaultTimeout(3000);
   t.after(() => page.close());
@@ -100,7 +100,7 @@ async function panel(t, history = messages(2), { offline = false, autoStart = tr
         return;
       }
       let result = {
-        auth: { attachments: true, bridgeControl: true, chatTabs: true, projectChats: projectChats ? 2 : false, chatClose, providers, ...(providerList ? { providerList } : {}), managed: true }, account: { loggedIn: true },
+        auth: { attachments: true, bridgeControl: true, chatTabs: true, projectChats: projectChats ? 2 : false, ...(projectProviders ? { projectProviders } : {}), chatClose, providerHandoff, folderDialog, providers, ...(providerList ? { providerList } : {}), managed: true }, account: { loggedIn: true },
         bind: state, models: [{ model: 'model', displayName: 'Test model' }], connect: {}, send: {},
       }[method];
       if (method === 'status') { const { messages, hasMore, ...status } = state; result = status; }
@@ -125,12 +125,45 @@ async function panel(t, history = messages(2), { offline = false, autoStart = tr
     emit: event => socket.send(JSON.stringify({ event: { key: alpha, ...event } })) };
 }
 
+test('Browse fills the project folder from the system dialog and keeps the path when cancelled', async t => {
+  const { page, handlers, requests } = await panel(t, [], { projectChats: true, folderDialog: true });
+  handlers.set('project/list', async ({ directory }) => ({ result: { projectDir: directory, chats: [{ id: 'source', title: 'Chat in ' + directory }] } }));
+  let choose;
+  handlers.set('folder/choose', () => new Promise(resolve => { choose = resolve; }));
+  await page.getByRole('button', { name: 'Chat Codex theo thư mục dự án' }).click();
+  const browse = page.getByRole('button', { name: 'Duyệt…' }), input = page.getByLabel('Đường dẫn thư mục dự án');
+  await browse.click(); await page.getByText('Chọn thư mục trong cửa sổ vừa mở').waitFor();
+  assert.equal(await browse.isDisabled(), true, 'Only one dialog at a time');
+  choose({ result: { directory: '/Users/ban/Dự án/repo' } });
+  await page.getByRole('option', { name: 'Chat in /Users/ban/Dự án/repo' }).waitFor({ state: 'attached' });
+  assert.equal(await input.inputValue(), '/Users/ban/Dự án/repo');
+  assert.equal(await page.locator('#project-open').isDisabled(), false);
+  await browse.click(); await page.waitForFunction(() => document.querySelector('#project-browse').disabled);
+  await page.waitForTimeout(50); choose({ result: { directory: null } });
+  await page.waitForFunction(() => !document.querySelector('#project-browse').disabled);
+  assert.equal(await input.inputValue(), '/Users/ban/Dự án/repo');
+  assert.equal(requests.filter(request => request.method === 'folder/choose').at(-1).params.directory, '/Users/ban/Dự án/repo', 'The dialog starts at the current folder');
+  await browse.click(); await page.waitForTimeout(50); choose({ error: { message: 'Không mở được cửa sổ chọn thư mục.' } });
+  await page.getByText('Không mở được cửa sổ chọn thư mục.').waitFor();
+  await page.setViewportSize({ width: 320, height: 820 });
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  await mkdir(new URL('../test-results/', import.meta.url), { recursive: true });
+  await page.screenshot({ path: fileURLToPath(new URL('../test-results/project-browse-320.png', import.meta.url)) });
+});
+
+test('a bridge without a folder dialog keeps only the typed path', async t => {
+  const { page } = await panel(t, [], { projectChats: true });
+  await page.getByRole('button', { name: 'Chat Codex theo thư mục dự án' }).click();
+  assert.equal(await page.locator('#project-browse').isVisible(), false);
+});
+
 test('project folder controls list chats automatically and open the selected source', async t => {
   const { page, handlers, requests } = await panel(t, [], { projectChats: true });
   handlers.set('project/list', async params => params.directory === '/repo' ? { result: { projectDir: '/repo', chats: [
     { id: 'source', title: 'Original Codex chat' },
     { id: 'bound', title: 'Sidebar chat', tabId: 'main', tabTitle: 'Chat 1' },
     { id: 'hidden-one', title: 'Hidden chat', hidden: true, tabId: 'hidden', tabTitle: 'Chat 2' },
+    { id: 'other', title: 'Older chat', otherAccount: true },
   ] } } : { error: { message: 'Không mở được thư mục dự án' } });
   handlers.set('project/open', async (params, current) => {
     const chatId = params.sourceThreadId ? 'project' : 'project-fresh';
@@ -147,9 +180,12 @@ test('project folder controls list chats automatically and open the selected sou
   await page.getByText('Không mở được thư mục dự án').waitFor();
   await page.getByLabel('Đường dẫn thư mục dự án').fill('/repo');
   await page.getByRole('option', { name: 'Original Codex chat' }).waitFor({ state: 'attached' });
-  await page.getByRole('option', { name: 'Sidebar chat · đang mở ở Chat 1' }).waitFor({ state: 'attached' });
-  await page.getByRole('option', { name: 'Hidden chat · đã ẩn' }).waitFor({ state: 'attached' });
+  await page.getByRole('option', { name: 'Đang mở ở Chat 1 · Sidebar chat' }).waitFor({ state: 'attached' });
+  await page.getByRole('option', { name: 'Đã ẩn · Hidden chat' }).waitFor({ state: 'attached' });
+  await page.locator('#project-source').selectOption({ label: 'Older chat' });
+  assert.match(await page.locator('#project-status').textContent(), /tài khoản Codex khác/);
   await page.locator('#project-source').selectOption('source');
+  assert.equal(await page.locator('#project-status').isVisible(), false);
   await page.getByRole('button', { name: 'Mở', exact: true }).click();
   await page.getByText('Previous project context').waitFor();
   assert.equal(await page.locator('#project-current').textContent(), '/repo');
@@ -163,6 +199,36 @@ test('project folder controls list chats automatically and open the selected sou
   await page.getByRole('button', { name: 'Mở', exact: true }).click();
   await page.waitForFunction(() => document.querySelector('#project-panel').hidden);
   assert.equal(requests.find(request => request.method === 'project/open').params.sourceThreadId, undefined, 'empty source opens a fresh project chat');
+});
+
+test('the project panel names the provider that opens the project', async t => {
+  const providerList = ['codex', 'opencode', 'claude'];
+  const setup = async options => {
+    const app = await panel(t, [], { providers: true, providerList, projectChats: true, ...options });
+    app.handlers.set('provider/select', ({ provider }, current) => { Object.assign(current, { provider, chatId: provider, chatGeneration: current.chatGeneration + 1, threadId: null, messages: [],
+      chatTabs: [{ id: provider, title: 'Chat 1' }] }); return { result: current }; });
+    app.handlers.set('project/list', () => ({ result: { projectDir: '/repo', chats: [{ id: 'session', title: 'Earlier work' }] } }));
+    app.choose = async provider => {
+      await app.page.locator('#model-toggle').click(); await app.page.locator(`[data-provider="${provider}"]`).click();
+      await app.page.waitForFunction(id => document.querySelector(`[data-provider="${id}"]`).getAttribute('aria-pressed') === 'true', provider);
+      await app.page.keyboard.press('Escape');
+    };
+    return app;
+  };
+  const { page, choose } = await setup({ projectProviders: ['codex', 'claude'] });
+  await choose('claude');
+  await page.getByRole('button', { name: 'Chat Claude theo thư mục dự án' }).click();
+  assert.match(await page.locator('#project-help').textContent(), /Đang dùng Claude\. Mở chat từ Claude Code/);
+  await page.locator('#project-path').fill('/repo');
+  await page.getByText('Tìm thấy 1 chat Claude').waitFor();
+  await page.screenshot({ path: fileURLToPath(new URL('../test-results/project-claude.png', import.meta.url)) });
+  await choose('opencode');
+  assert.equal(await page.locator('#project-panel').isVisible(), false, 'changing provider drops the previous list');
+  await page.getByRole('button', { name: 'Chat Codex theo thư mục dự án' }).click();
+  assert.match(await page.locator('#project-help').textContent(), /Đang dùng Codex \(OpenCode chưa hỗ trợ/);
+  const old = await setup({});
+  await old.choose('claude');
+  assert.equal(await old.page.locator('#project-toggle').getAttribute('title'), 'Chat Codex theo thư mục dự án', 'an older bridge opens projects with Codex');
 });
 
 test('opening a new Chrome tab keeps the sidebar bound to its notebook', async t => {
@@ -237,7 +303,7 @@ test('provider buttons keep Codex default and switch OpenCode models, sends and 
   await page.locator('[data-provider="opencode"]').click();
   await page.waitForFunction(() => document.querySelector('#model').value === 'test/notebook' && !document.querySelector('#model').disabled);
   assert.equal(await page.locator('[data-provider="opencode"]').getAttribute('aria-pressed'), 'true');
-  assert.equal(await page.locator('#prompt').getAttribute('placeholder'), 'Nhắn cho OpenCode…');
+  assert.equal(await page.locator('#prompt').getAttribute('aria-label'), 'Tin nhắn cho OpenCode');
   assert.equal(await page.locator('#prompt').inputValue(), '');
   assert.equal(await page.locator('.message').count(), 0);
   await page.locator('#prompt').fill('OpenCode message');
@@ -245,12 +311,12 @@ test('provider buttons keep Codex default and switch OpenCode models, sends and 
   await page.waitForFunction(() => !document.querySelector('#model').disabled);
   const sent = requests.find(r => r.method === 'send');
   assert.equal(sent.params.provider, 'opencode'); assert.equal(sent.params.model, 'test/notebook');
-  assert.equal(sent.params.effort, 'high');
+  assert.equal(sent.params.effort, undefined, 'An effort the user did not choose is not sent');
   await page.getByRole('tab', { name: 'Chat 1', exact: true }).click();
   await page.waitForFunction(() => document.querySelector('#model').value === 'model');
   assert.equal(await page.locator('#prompt').inputValue(), 'Codex draft');
   assert.equal(await page.locator('.message').count(), 2);
-  assert.equal(await page.locator('#prompt').getAttribute('placeholder'), 'Nhắn cho Codex…');
+  assert.equal(await page.locator('#prompt').getAttribute('aria-label'), 'Tin nhắn cho Codex');
 });
 
 test('Claude shows its models, plan and default effort, and sends with its own provider', async t => {
@@ -258,7 +324,7 @@ test('Claude shows its models, plan and default effort, and sends with its own p
   providerHandlers(app);
   handlers.set('account', ({ provider }) => ({ result: provider === 'claude' ? { loggedIn: true, plan: 'max' } : { loggedIn: true } }));
   handlers.set('models', ({ provider }) => ({ result: provider !== 'claude' ? [{ model: 'model', displayName: 'Test model' }]
-    : [{ model: 'default', displayName: 'Mặc định (Opus 5.5)', isDefault: true, defaultReasoningEffort: 'medium',
+    : [{ model: 'default', displayName: 'Mặc định (Opus 5.5)', isDefault: true,
       supportedReasoningEfforts: ['low', 'medium', 'high'].map(reasoningEffort => ({ reasoningEffort })) }] }));
   await page.locator('#model-toggle').click();
   await page.locator('[data-provider="claude"]').click();
@@ -266,16 +332,69 @@ test('Claude shows its models, plan and default effort, and sends with its own p
   assert.equal(await page.locator('[data-provider="claude"]').getAttribute('aria-pressed'), 'true');
   assert.equal(await page.locator('#account-status').textContent(), 'Claude · Max');
   assert.equal(await page.locator('#model-name').textContent(), 'Claude · Mặc định (Opus 5.5)');
-  assert.equal(await page.locator('#prompt').getAttribute('placeholder'), 'Nhắn cho Claude…');
+  assert.equal(await page.locator('#prompt').getAttribute('aria-label'), 'Tin nhắn cho Claude');
   await page.locator('#prompt').fill('Hello'); await page.locator('#send').click();
   await page.waitForFunction(() => !document.querySelector('#model').disabled);
   const { params } = requests.find(r => r.method === 'send');
-  assert.deepEqual([params.provider, params.model, params.effort], ['claude', 'default', 'medium']);
+  assert.deepEqual([params.provider, params.model, params.effort], ['claude', 'default', undefined]);
+  if (!await page.locator('#effort').isVisible()) await page.locator('#model-toggle').click();
+  assert.equal(await page.locator('#effort-heading').textContent(), 'Mặc định');
+  await page.locator('#effort').fill('3'); assert.equal(await page.locator('#effort-heading').textContent(), 'High');
+  await page.locator('#prompt').fill('Think'); await page.locator('#send').click();
+  await page.waitForFunction(() => !document.querySelector('#model').disabled);
+  assert.equal(requests.filter(r => r.method === 'send').at(-1).params.effort, 'high');
   handlers.set('account', () => ({ result: { loggedIn: false } }));
   if (!await page.locator('#reload-models').isVisible()) await page.locator('#model-toggle').click();
   await page.locator('#reload-models').click();
   await page.waitForFunction(() => document.querySelector('#account-status').textContent === 'Claude · Chưa đăng nhập');
   assert.match(await page.locator('#error-text').textContent(), /claude auth login/);
+});
+
+test('text and files typed in a blank chat survive switching provider and opening a project', async t => {
+  const app = await panel(t, [], { providers: true, providerList: ['codex', 'opencode', 'claude'], projectChats: true }); const { page, handlers, states } = app;
+  const replace = (chatId, changes) => { const current = states.get(alpha);
+    const next = { ...current, chatId, chatGeneration: current.chatGeneration + 1, chatTabs: [{ id: chatId, title: 'Chat 1' }], ...changes }; states.set(alpha, next); return { result: next }; };
+  handlers.set('provider/select', ({ provider }) => replace('replaced', { provider }));
+  handlers.set('project/list', ({ directory }) => ({ result: { projectDir: directory, chats: [] } }));
+  handlers.set('project/open', ({ directory }) => replace('project', { projectDir: directory, provider: 'codex' }));
+  await page.locator('#prompt').fill('Phân tích file này');
+  await page.locator('#file-picker').setInputFiles({ name: 'data.csv', mimeType: 'text/csv', buffer: Buffer.from('a,b') });
+  await page.locator('#model-toggle').click(); await page.locator('[data-provider="claude"]').click();
+  await page.waitForFunction(() => document.querySelector('[data-provider="claude"]').getAttribute('aria-pressed') === 'true');
+  assert.equal(await page.locator('#prompt').inputValue(), 'Phân tích file này');
+  assert.match(await page.locator('#attachments').textContent(), /data\.csv/);
+  await page.getByRole('button', { name: 'Chat Codex theo thư mục dự án' }).click();
+  await page.getByLabel('Đường dẫn thư mục dự án').fill('/repo');
+  await page.getByRole('button', { name: 'Mở', exact: true }).click();
+  await page.waitForFunction(() => !document.querySelector('#project-scope').hidden);
+  assert.equal(await page.locator('#prompt').inputValue(), 'Phân tích file này');
+  assert.match(await page.locator('#attachments').textContent(), /data\.csv/);
+});
+
+test('leaving the notebook while models load does not lock sending when it is opened again', async t => {
+  const app = await panel(t, [], { providers: true, providerList: ['codex', 'opencode', 'claude'] }); const { page, handlers } = app;
+  providerHandlers(app); let finish, loads = 0;
+  handlers.set('models', ({ provider }) => { if (provider !== 'claude') return { result: [{ model: 'model', displayName: 'Test model' }] };
+    const result = { result: [{ model: 'opus', displayName: 'Opus', isDefault: true }] }; return loads++ ? result : new Promise(resolve => { finish = () => resolve(result); }); });
+  await page.locator('#model-toggle').click(); await page.locator('[data-provider="claude"]').click();
+  await page.waitForFunction(() => document.querySelector('#provider-status').textContent === 'Đang tải model…');
+  await page.waitForTimeout(50);
+  await page.evaluate(() => window.switchNotebook('https://example.com/')); await page.getByText('Mở một notebook Colab').waitFor();
+  finish(); await page.waitForTimeout(100);
+  await page.evaluate(url => window.switchNotebook(url), alpha);
+  await page.waitForFunction(() => document.querySelector('#model').value === 'opus' && !document.querySelector('#model').disabled);
+  await page.locator('#prompt').fill('Hello'); assert.equal(await page.locator('#send').isDisabled(), false);
+});
+
+test('older history loads while an answer is streaming', async t => {
+  const { page, handlers, emit } = await panel(t, messages(80)); let finish;
+  handlers.set('history', ({ before }, { threadId }) => new Promise(resolve => { finish = () => { const all = messages(80), end = all.findIndex(m => m.id === before);
+    resolve({ result: { key: alpha, threadId, messages: all.slice(Math.max(0, end - 50), end), hasMore: false } }); }; }));
+  const count = await page.locator('.message').count();
+  await page.locator('#load-history').click(); await page.waitForTimeout(50);
+  emit({ type: 'delta', id: 'live', delta: 'Streaming' }); await page.getByText('Streaming').waitFor(); finish();
+  await page.waitForFunction(expected => document.querySelectorAll('.message').length > expected + 1, count);
+  assert.match(await page.locator('.message').last().textContent(), /Streaming/);
 });
 
 test('an older bridge keeps OpenCode available and locks the Claude button', async t => {
@@ -679,6 +798,23 @@ test('leaving Colab hides history controls and returning restores the draft', as
   assert.equal(await page.locator('#prompt').inputValue(), 'Keep this draft');
 });
 
+test('tools and answers of one turn are shown from top to bottom in the order they arrive', async t => {
+  const { page, emit } = await panel(t, [{ id: 'user', role: 'user', text: 'Tạo và chạy cell' }]);
+  const group = (id, label, status = 'running') => ({ type: 'work', message: { id, role: 'activity', text: '', turnId: 'turn', revision: status === 'running' ? 1 : 2, status,
+    startedAt: 1000, ...(status === 'running' ? {} : { endedAt: 3000 }), entries: [{ id: id + '-1', kind: 'notebook', label, detail: '', status, startedAt: 1000 }] } });
+  // Sent back to back, so several items share one render frame.
+  for (const event of [{ type: 'delta', id: 'a', delta: 'Mình đọc notebook.' }, group('w1', 'Đọc notebook'), group('w1', 'Đọc notebook', 'completed'),
+    { type: 'delta', id: 'b', delta: 'Giờ mình tạo cell.' }, group('w2', 'Tạo cell code'), group('w2', 'Tạo cell code', 'completed'),
+    { type: 'delta', id: 'c', delta: 'Đã xong.' }, group('w3', 'Chạy cell')]) emit(event);
+  await page.getByText('Chạy cell', { exact: true }).waitFor();
+  assert.deepEqual(await page.locator('#messages > *').evaluateAll(nodes => nodes.slice(1).map(node => node.querySelector('.work-label, .message-body').textContent.trim())),
+    ['Mình đọc notebook.', 'Đọc notebook', 'Giờ mình tạo cell.', 'Tạo cell code', 'Đã xong.', 'Chạy cell']);
+  assert.deepEqual(await page.locator('.work-log').evaluateAll(logs => logs.map(log => log.dataset.status)), ['completed', 'completed', 'running']);
+  await page.setViewportSize({ width: 390, height: 900 });
+  await mkdir(new URL('../test-results/', import.meta.url), { recursive: true });
+  await page.screenshot({ path: fileURLToPath(new URL('../test-results/work-order-390.png', import.meta.url)) });
+});
+
 test('live work appears inside chat, updates in place, and respects manual collapse', async t => {
   const { page, emit } = await panel(t, [{ id: 'user', role: 'user', text: 'Tạo cell phân tích dữ liệu' }]);
   const group = { id: 'work', role: 'activity', text: '', turnId: 'turn', revision: 1,
@@ -965,4 +1101,30 @@ test('the new chat button is disabled while the active tab is blank', async t =>
   assert.equal(await page.locator('#new-chat').getAttribute('title'), 'Tab hiện tại đang trống');
   emit({ type: 'state', session: { ...states.get(alpha), threadId: alpha } });
   await page.waitForFunction(() => !document.querySelector('#new-chat').disabled);
+});
+
+test('the handoff button transfers chat context in both directions and prepares the next message without sending', async t => {
+  const { page, requests, handlers } = await panel(t, messages(2), { providers: true, providerList: ['codex', 'claude', 'opencode'], providerHandoff: true });
+  handlers.set('chat/handoff', ({ provider }, current) => {
+    const sourceProvider = current.provider || 'codex', chatId = 'handoff-' + current.chatGeneration;
+    Object.assign(current, { provider, chatId, threadId: null, model: null, chatGeneration: current.chatGeneration + 1,
+      chatTabs: [...current.chatTabs, { id: chatId, title: provider + ' handoff' }], handoff: { sourceProvider, pageCount: 2, incomplete: true },
+      messages: current.messages.map(message => ({ ...message, imported: true })) });
+    return { result: current };
+  });
+  const toClaude = page.getByRole('button', { name: 'Tiếp tục bằng Claude' });
+  await toClaude.click();
+  await page.getByRole('button', { name: 'Tiếp tục bằng Codex' }).waitFor();
+  assert.match(await page.locator('#handoff-info').textContent(), /Đã chép lịch sử từ Codex/);
+  assert.match(await page.locator('#handoff-info').textContent(), /có thể thiếu/);
+  assert.match(await page.getByRole('textbox', { name: 'Tin nhắn cho Claude' }).inputValue(), /Tiếp tục công việc đang dở/);
+  assert.equal(requests.filter(request => request.method === 'send').length, 0);
+  assert.equal(await page.getByRole('tab').count(), 2);
+  await page.getByRole('textbox', { name: 'Tin nhắn cho Claude' }).fill('Continue this exact draft');
+  await page.getByRole('button', { name: 'Tiếp tục bằng Codex' }).click();
+  await page.getByRole('button', { name: 'Tiếp tục bằng Claude' }).waitFor();
+  assert.equal(await page.getByRole('textbox', { name: 'Tin nhắn cho Codex' }).inputValue(), 'Continue this exact draft');
+  assert.deepEqual(requests.filter(request => request.method === 'chat/handoff').map(({ params }) => [params.provider, params.notebookKey, params.chatId, params.chatGeneration]),
+    [['claude', alpha, 'main', 0], ['codex', alpha, 'handoff-0', 1]]);
+  assert.equal(requests.filter(request => request.method === 'send').length, 0);
 });

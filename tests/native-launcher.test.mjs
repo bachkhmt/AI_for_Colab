@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import http from 'node:http';
 import { once } from 'node:events';
 import { mkdtemp, writeFile, rm, readFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -41,6 +42,12 @@ async function fixture(t) {
   }
   return { stateDir, config, start, children };
 }
+
+test('a bridge that refuses connections while closing counts as stopping, not as a failure', async t => {
+  const server = http.createServer(); server.on('upgrade', (request, socket) => socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n'));
+  server.listen(0, '127.0.0.1'); await once(server, 'listening'); t.after(() => server.close());
+  assert.deepEqual(await probeBridge({ port: server.address().port, token: 'token' }, root), { stopping: true });
+});
 
 test('concurrent native starts create one bridge and reuse its authenticated instance', { timeout: 15000 }, async t => {
   const fixtureData = await fixture(t); const { stateDir, config, start, children } = fixtureData;

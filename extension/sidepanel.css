@@ -221,6 +221,17 @@ svg {
   -webkit-line-clamp: 2;
 }
 .project-panel { display: grid; gap: 8px; min-width: 0; }
+.handoff-panel {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  padding: 7px var(--gutter);
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+}
+.handoff-panel button { flex: none; color: var(--accent); }
+.handoff-panel p { margin: 0; flex: 1 1 130px; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
 .project-panel {
   flex: none;
   max-height: 38vh;
@@ -239,6 +250,8 @@ svg {
   color: var(--ink);
   font: inherit;
 }
+.project-path-row { display: flex; gap: 8px; min-width: 0; }
+.project-path-row .secondary { flex: none; min-height: 32px; }
 .project-panel p { margin: 0; font-size: 12px; color: var(--muted); }
 
 .chat-sheet {
@@ -502,7 +515,6 @@ textarea {
   background: transparent;
   font-size: 14px;
 }
-textarea::placeholder { color: var(--muted); }
 .composer-bottom {
   position: relative;
   display: flex;

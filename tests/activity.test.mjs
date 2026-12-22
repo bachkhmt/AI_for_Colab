@@ -169,3 +169,93 @@ test('activity history persists and interrupted recovery is honest after restart
     } finally { await restored.close(); }
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
+
+const web = id => ({ item: { type: 'webSearch', id, query: id } });
+const outline = session => session.messages.map(message => message.role === 'activity' ? message.entries.map(entry => entry.id.replace('item:', '')) : message.text);
+
+test('work and answers keep the order they happened in, live and after a snapshot', async t => {
+  const { service, session, notify, events } = fixture();
+  service.save = async () => {};
+  t.after(() => service.close());
+  await notify('turn/started', { turn: { id: 'turn-a' } });
+  await notify('item/agentMessage/delta', { itemId: 'intro', delta: 'First ' });
+  await notify('item/agentMessage/delta', { itemId: 'intro', delta: 'look' });
+  for (const id of ['one', 'two']) { await notify('item/started', web(id)); await notify('item/completed', web(id)); }
+  await notify('item/agentMessage/delta', { itemId: 'middle', delta: 'Next' });
+  await notify('item/completed', { item: { type: 'agentMessage', id: 'middle', text: 'Next' } });
+  await notify('item/started', web('three'));
+  assert.deepEqual(outline(session), ['First look', ['one', 'two'], 'Next', ['three']]);
+  const [first, second] = session.messages.filter(message => message.role === 'activity');
+  assert.equal(first.status, 'completed'); assert.ok(first.endedAt >= first.startedAt); assert.equal(second.status, 'running');
+  await notify('item/completed', web('three'));
+  await notify('item/completed', { item: { type: 'agentMessage', id: 'end', text: 'Done' } });
+  await notify('turn/completed', { turn: { id: 'turn-a', status: 'completed' } });
+  assert.deepEqual(outline(session), ['First look', ['one', 'two'], 'Next', ['three'], 'Done']);
+  assert.ok(session.messages.every(message => message.role !== 'activity' || message.status === 'completed'));
+  // A client that only follows events, as the sidebar does, sees the same order.
+  const seen = []; for (const event of events) { const id = event.type === 'delta' ? event.id : event.type === 'work' ? event.message.id : null; if (id && !seen.includes(id)) seen.push(id); }
+  assert.deepEqual(seen, session.messages.slice(0, 4).map(message => message.id));
+});
+
+test('a tool that outlasts the start of an answer finishes in its own group', async t => {
+  const { service, session, notify } = fixture();
+  service.save = async () => {};
+  t.after(() => service.close());
+  await notify('turn/started', { turn: { id: 'turn-a' } });
+  await notify('item/started', web('slow'));
+  await notify('item/agentMessage/delta', { itemId: 'text', delta: 'Meanwhile' });
+  await notify('item/started', web('later'));
+  await notify('item/completed', web('slow'));
+  const [slow, later] = session.messages.filter(message => message.role === 'activity');
+  assert.deepEqual(outline(session), [['slow'], 'Meanwhile', ['later']]);
+  assert.equal(slow.status, 'completed'); assert.equal(slow.entries[0].status, 'completed'); assert.equal(later.status, 'running');
+  await notify('item/started', web('stuck'));
+  await notify('turn/completed', { turn: { id: 'turn-a', status: 'interrupted' } });
+  assert.equal(slow.status, 'completed'); assert.equal(later.status, 'interrupted');
+});
+
+test('stopping a turn closes every group that still has a running tool', async t => {
+  const { service, session, notify } = fixture();
+  service.save = async () => {};
+  t.after(() => service.close());
+  await notify('turn/started', { turn: { id: 'turn-a' } });
+  await notify('item/started', web('one'));
+  await notify('item/agentMessage/delta', { itemId: 'text', delta: 'Text' });
+  await notify('item/started', web('two'));
+  await notify('turn/completed', { turn: { id: 'turn-a', status: 'interrupted' } });
+  assert.deepEqual(session.messages.filter(message => message.role === 'activity').map(group => [group.status, group.entries[0].status]),
+    [['interrupted', 'interrupted'], ['interrupted', 'interrupted']]);
+});
+
+test('line breaks between two tools do not create an empty answer or split the work group', async t => {
+  const { service, session, notify } = fixture();
+  service.save = async () => {};
+  t.after(() => service.close());
+  await notify('turn/started', { turn: { id: 'turn-a' } });
+  await notify('item/started', web('one')); await notify('item/completed', web('one'));
+  await notify('item/agentMessage/delta', { itemId: 'blank', delta: '\n\n' });
+  await notify('item/completed', { item: { type: 'agentMessage', id: 'blank', text: '\n\n' } });
+  await notify('item/started', web('two'));
+  assert.deepEqual(outline(session), [['one', 'two']]);
+});
+
+test('Stop holds back a notebook tool that is still waiting for its turn in the queue', async t => {
+  const { service, session, worker, notify } = fixture();
+  service.save = async () => {};
+  service.codex.request = async () => ({});
+  t.after(() => service.close());
+  await notify('turn/started', { turn: { id: 'turn-a' } });
+  const dispatched = []; let release;
+  const first = new Promise(resolve => { release = resolve; });
+  let chain = Promise.resolve();
+  worker.request = async (method, params, { beforeDispatch } = {}) => {
+    if (method === 'tools/list') return { tools: [{ name: 'get_cells' }, { name: 'update_cell' }] };
+    const run = chain.then(async () => { beforeDispatch?.(); dispatched.push(params.name); if (params.name === 'get_cells') await first; return { content: [] }; });
+    chain = run.catch(() => {}); return run;
+  };
+  const call = (id, name) => service.onCodex({ id, method: 'item/tool/call', params: { threadId: session.threadId, turnId: 'turn-a', tool: 'colab_call_tool', arguments: { name, arguments: {} } } });
+  const running = [call(1, 'get_cells'), call(2, 'update_cell')];
+  await new Promise(resolve => setTimeout(resolve, 20)); assert.deepEqual(dispatched, ['get_cells']);
+  await service.interrupt(session); release(); await Promise.all(running);
+  assert.deepEqual(dispatched, ['get_cells'], 'The provider has not confirmed Stop yet, but the edit must not run');
+});

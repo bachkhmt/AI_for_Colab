@@ -69,9 +69,10 @@ test('project copy stays in its tab and starts with real cwd, Colab tools, and i
   const initial = session.chatId;
   const checkBinding = () => {};
   const { chats } = await service.listProjectChats(session, { directory }, checkBinding);
-  assert.deepEqual(chats, [{ id: 'source-chat', title: 'Previous chat' }]);
+  assert.deepEqual(chats, [{ id: 'source-chat', title: 'Previous chat' }, { id: 'other-account', title: 'Chat Codex', otherAccount: true }],
+    'Chats from another sign-in are listed with a marker');
   await assert.rejects(service.openProjectChat(session, { directory, sourceThreadId: 'foreign-chat' }, checkBinding), /Không tìm thấy/);
-  await assert.rejects(service.openProjectChat(session, { directory, sourceThreadId: 'other-account' }, checkBinding), /Không tìm thấy/);
+  await assert.rejects(service.openProjectChat(session, { directory, sourceThreadId: 'missing-chat' }, checkBinding), /Không tìm thấy/);
   assert.equal(session.chatId, initial);
   assert.equal(requests.some(request => request.method === 'thread/read'), false);
   assert.equal(requests.some(request => request.method === 'thread/turns/list'), false);

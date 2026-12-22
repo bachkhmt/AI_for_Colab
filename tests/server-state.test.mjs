@@ -81,6 +81,11 @@ test('real bridge authenticates, pages history and returns compact status scoped
     assert.equal(oldChat.messages[0].id, '70');
     assert.equal(oldChat.chatTabs.length, 2);
     await assert.rejects(request('chat/select', { chatId: oldChat.chatId, chatGeneration: oldChat.chatGeneration, targetChatId: 'foreign-tab' }), /Tab chat/);
+    // A title change binds the same notebook again while a project request is still running.
+    const scope = { notebookKey: alpha, chatId: oldChat.chatId, chatGeneration: oldChat.chatGeneration };
+    const opening = request('project/open', { ...scope, directory });
+    await request('bind', { url: alpha, title: 'Renamed' });
+    assert.match((await opening).projectDir, /colab-state-api-test-/);
     const rebound = await request('bind', { url: bravo });
     assert.deepEqual(rebound.messages.map(message => message.id), ['private-bravo']);
     assert.equal(rebound.chatTabs.length, 1);

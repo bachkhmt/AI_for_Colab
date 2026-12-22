@@ -4,12 +4,18 @@ import { lstat, open, opendir, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 
-const CHAT_LIMIT = 24;
-const TURN_LIMIT = 12;
-const TEXT_LIMIT = 48_000;
+// Limits for listing and copying earlier chats, shared by every provider.
+export const CHAT_LIMIT = 24;
+export const TURN_LIMIT = 12;
+export const TEXT_LIMIT = 48_000;
+export const MESSAGE_LIMIT = 48;
+export const MESSAGE_TEXT_LIMIT = 12_000;
 const ENTRY_LIMIT = 200;
 const FILE_LIMIT = 64 * 1024;
 const HISTORY_REQUEST_TIMEOUT = 10_000;
+
+// Half of an emoji at the cut would make the whole request invalid JSON text for the model API.
+export const clip = (text, length) => text.slice(0, length).replace(/[\uD800-\uDBFF]$/, '');
 
 export async function projectDirectory(value) {
   if (typeof value !== 'string' || value.length > 4096 || value.includes('\0')) throw new Error('Đường dẫn thư mục không hợp lệ.');
@@ -35,17 +41,23 @@ export async function checkProjectDirectory(directory) {
 }
 
 export async function listProjectChats(codex, directory) {
-  const response = await codex.request('thread/list', { cwd: directory, limit: CHAT_LIMIT, currentAccountOnly: true }, HISTORY_REQUEST_TIMEOUT);
-  if (!Array.isArray(response.data)) throw new Error('Codex không trả về danh sách chat.');
-  return response.data.filter(thread => thread.cwd === directory && !thread.ephemeral && thread.id)
-    .map(thread => ({ id: thread.id, title: (thread.name || thread.preview || 'Chat Codex').slice(0, 120) }));
+  // Chats made with another Codex sign-in on this machine are listed too, but marked: opening
+  // one copies its text into a chat that is sent with the current account.
+  const query = { cwd: directory, limit: CHAT_LIMIT };
+  const [all, own] = await Promise.all([query, { ...query, currentAccountOnly: true }]
+    .map(params => codex.request('thread/list', params, HISTORY_REQUEST_TIMEOUT)));
+  if (!Array.isArray(all.data) || !Array.isArray(own.data)) throw new Error('Codex không trả về danh sách chat.');
+  const ownIds = new Set(own.data.map(thread => thread.id));
+  return all.data.filter(thread => thread.cwd === directory && !thread.ephemeral && thread.id)
+    .map(thread => ({ id: thread.id, title: (thread.name || thread.preview || 'Chat Codex').slice(0, 120),
+      ...(ownIds.has(thread.id) ? {} : { otherAccount: true }) }));
 }
 
 export async function readProjectTranscript(codex, directory, threadId) {
   if (typeof threadId !== 'string' || !/^[\w-]{1,128}$/.test(threadId)) throw new Error('Chọn một cuộc chat Codex hợp lệ.');
-  const { data: matches } = await codex.request('thread/list', { cwd: directory, currentAccountOnly: true, includedThreadIds: [threadId], limit: 1 }, HISTORY_REQUEST_TIMEOUT);
+  const { data: matches } = await codex.request('thread/list', { cwd: directory, includedThreadIds: [threadId], limit: 1 }, HISTORY_REQUEST_TIMEOUT);
   if (!matches?.some(thread => thread.id === threadId && thread.cwd === directory && !thread.ephemeral)) {
-    throw new Error('Không tìm thấy chat Codex này trong thư mục đã chọn và tài khoản hiện tại.');
+    throw new Error('Không tìm thấy chat Codex này trong thư mục đã chọn.');
   }
   const { thread } = await codex.request('thread/read', { threadId, includeTurns: false }, HISTORY_REQUEST_TIMEOUT);
   if (thread?.id !== threadId || thread.cwd !== directory || thread.ephemeral) {
@@ -66,10 +78,11 @@ export async function readProjectTranscript(codex, directory, threadId) {
       if (!role) continue;
       const text = role === 'user' ? (item.content || []).filter(content => content.type === 'text').map(content => content.text).join('\n') : item.text;
       if (!text?.trim()) continue;
-      const excerpt = text.slice(0, Math.min(remaining, 12_000));
+      const excerpt = clip(text, Math.min(remaining, MESSAGE_TEXT_LIMIT));
+      if (!excerpt) return messages.reverse();
       messages.push({ id: randomUUID(), role, text: excerpt, imported: true });
       remaining -= excerpt.length;
-      if (!remaining || messages.length === 48) return messages.reverse();
+      if (!remaining || messages.length === MESSAGE_LIMIT) return messages.reverse();
     }
   }
   if (!messages.length) throw new Error('Chat này chưa có tin nhắn văn bản từ lượt đã hoàn tất.');
@@ -146,7 +159,8 @@ export async function readProjectTool(directory, tool, argumentsValue, privatePa
     }
     return { path: relative, entries, truncated: count > ENTRY_LIMIT };
   }
-  if (isSecretPath(path.relative(directory, target))) throw new Error('File này có thể chứa bí mật nên không được đọc.');
+  // Personal Claude settings can hold tokens, also when the project is the .claude folder itself.
+  if (isSecretPath(path.relative(directory, target)) || /[\\/]\.claude[\\/]settings\.local\.json$/i.test(target)) throw new Error('File này có thể chứa bí mật nên không được đọc.');
   const before = await lstat(target);
   if (!before.isFile() || before.size > FILE_LIMIT) throw new Error('Chỉ đọc được file văn bản thông thường tối đa 64 KiB.');
   const handle = await open(target, constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0));

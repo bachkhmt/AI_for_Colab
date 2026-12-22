@@ -42,10 +42,11 @@ export class JsonProcess extends EventEmitter {
     this.child.stdin.write(`${JSON.stringify(message)}\n`);
   }
 
+  // A null timeout waits until the reply arrives or the process ends.
   request(method, params = {}, timeout = this.timeout) {
     const id = this.nextId++;
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => {
+      const timer = timeout === null ? undefined : setTimeout(() => {
         this.pending.delete(id);
         reject(Object.assign(new Error(`Timed out: ${method}`), { code: 'RPC_TIMEOUT' }));
       }, timeout);

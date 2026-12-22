@@ -23,16 +23,23 @@
     </div>
   </header>
   <nav id="chat-tabs" class="chat-tabs" role="tablist" aria-label="Các chat của notebook" hidden></nav>
+  <section id="handoff-panel" class="handoff-panel" aria-label="Chuyển tiếp chat" hidden>
+    <button id="handoff-chat" type="button" class="secondary" title="Chép lịch sử và tiến độ sang tab riêng, sau đó gửi tin nhắn để tiếp tục">Tiếp tục bằng Codex</button>
+    <p id="handoff-info" role="status" hidden></p>
+  </section>
   <p id="project-scope" class="project-scope" hidden><span>Dự án</span><code id="project-current"></code></p>
   <form id="project-panel" class="project-panel" hidden>
+    <p id="project-help"></p>
     <label for="project-path">Đường dẫn thư mục dự án</label>
-    <input id="project-path" type="text" spellcheck="false" autocomplete="off" maxlength="4096" placeholder="/Users/ban/Projects/ten-du-an" required aria-describedby="project-help">
+    <div class="project-path-row">
+      <input id="project-path" type="text" spellcheck="false" autocomplete="off" maxlength="4096" required aria-describedby="project-help">
+      <button id="project-browse" type="button" class="secondary" title="Chọn thư mục bằng cửa sổ của hệ điều hành" hidden>Duyệt…</button>
+    </div>
     <label for="project-source">Chat trong thư mục</label>
     <select id="project-source"><option value="">Chat mới trong dự án</option></select>
     <div class="bridge-actions">
       <button id="project-open" type="submit" class="secondary">Mở</button>
     </div>
-    <p id="project-help">Chat mở trong sidebar sẽ được mở lại; chat từ Codex app/CLI sẽ chép ngữ cảnh gần đây sang chat này.</p>
     <p id="project-status" role="status" hidden></p>
   </form>
   <section id="settings" class="settings" hidden>
@@ -75,7 +82,7 @@
       <form id="chat-form" class="composer">
         <input id="file-picker" type="file" multiple hidden>
         <ul id="attachments" class="attachment-list" aria-label="File đính kèm" hidden></ul>
-        <textarea id="prompt" rows="2" placeholder="Nhắn cho Codex…" aria-label="Tin nhắn cho Codex" maxlength="60000"></textarea>
+        <textarea id="prompt" rows="2" aria-label="Tin nhắn cho Codex" maxlength="60000"></textarea>
         <div class="composer-bottom">
           <button id="attach" type="button" class="icon-button" aria-label="Đính kèm file" title="Đính kèm file · Tối đa 5 file, tổng 10 MB"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
           <button id="model-toggle" class="model-toggle" type="button" aria-controls="model-settings" aria-expanded="false">

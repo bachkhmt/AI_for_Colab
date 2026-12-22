@@ -24,7 +24,7 @@ const streamingMessages = new WeakSet();
 const drafts = new Map();
 const activeChats = new Map();
 let changingChat = false;
-let projectLookup;
+let projectLookup, choosingFolder = false;
 let sessionConnection;
 const pendingRenders = new Set();
 const workRefreshes = new Map();
@@ -50,7 +50,9 @@ const providers = {
   opencode: { name: 'OpenCode', account: 'OpenCode', login: 'Chạy opencode auth login trên máy bạn, rồi bấm Tải lại model.' },
   claude: { name: 'Claude', account: 'Claude', login: 'Chạy claude auth login trong Terminal trên máy bạn, rồi bấm Tải lại model.' },
 };
+const projectSources = { codex: { name: 'Codex', source: 'Codex app/CLI' }, claude: { name: 'Claude', source: 'Claude Code' } };
 function providerName() { return (providers[provider()] || providers.codex).name; }
+function handoffTarget() { return provider() === 'claude' ? 'codex' : provider() === 'codex' ? 'claude' : null; }
 function draftKey(key = notebook?.key, chatId = session?.chatId || 'main') { return key + '\n' + chatId; }
 function chatScope() { return { chatId: session?.chatId, chatGeneration: session?.chatGeneration }; }
 function requestChat(method, params = {}, timeout) { return client.request(method, { ...params, ...chatScope() }, timeout); }
@@ -58,6 +60,16 @@ function requestChat(method, params = {}, timeout) { return client.request(metho
 function saveDraft(key) {
   drafts.set(key, { text: $('prompt').value, attachments, model: pendingModel, effort: pendingEffort,
     start: $('prompt').selectionStart, end: $('prompt').selectionEnd });
+}
+
+// Switching provider or opening a project in a blank chat replaces that chat, so its draft moves along.
+function moveReplacedDraft(next) {
+  const oldId = session.chatId || 'main', has = (tabs, id) => tabs?.some(tab => tab.id === id);
+  if (!next.chatTabs || has(next.chatTabs, oldId) || has(next.hiddenChatTabs, oldId) || has(session.chatTabs, next.chatId)) return;
+  const from = draftKey(next.key, oldId), draft = drafts.get(from);
+  drafts.delete(from);
+  if (!draft?.text && !draft?.attachments.length) return;
+  drafts.set(draftKey(next.key, next.chatId), (next.provider || 'codex') === provider() ? draft : { ...draft, model: undefined, effort: undefined });
 }
 
 function restoreDraft(key) {
@@ -160,15 +172,17 @@ function renderEffort() {
 function updateEffortPicker() {
   const slider = $('effort');
   const model = models.find(entry => entry.value === $('model').value);
-  effortOptions = (model?.efforts || []).map(option => ({
+  // Without a known default, the first step sends no effort and leaves the choice to the provider.
+  const efforts = model?.efforts || [];
+  effortOptions = (efforts.length && !model.defaultEffort ? [{ reasoningEffort: null }, ...efforts] : efforts).map(option => ({
     ...option,
-    label: option.reasoningEffort === 'xhigh' ? 'Extra High' :
+    label: option.reasoningEffort === null ? 'Mặc định' : option.reasoningEffort === 'xhigh' ? 'Extra High' :
       option.reasoningEffort.replace(/[-_]/g, ' ').replace(/\b\w/g, letter => letter.toUpperCase()),
   }));
   const saved = pendingEffort?.model === model?.value ? pendingEffort?.value :
     model?.value === session?.model ? session?.effort : undefined;
-  const savedIndex = effortOptions.findIndex(option => option.reasoningEffort === saved);
-  const defaultIndex = effortOptions.findIndex(option => option.reasoningEffort === model?.defaultEffort);
+  const savedIndex = effortOptions.findIndex(option => option.reasoningEffort === (saved ?? null));
+  const defaultIndex = effortOptions.findIndex(option => option.reasoningEffort === (model?.defaultEffort ?? null));
   slider.max = Math.max(0, effortOptions.length - 1);
   slider.value = savedIndex < 0 ? Math.max(0, defaultIndex) : savedIndex;
   slider.disabled = effortOptions.length < 2;
@@ -210,7 +224,11 @@ async function loadProviderMetadata(connection = client, { force = false } = {})
   const params = connection.supportsProviders ? { provider: selected } : {};
   metadataPromise = (async () => {
     const [accountResult, modelsResult] = await Promise.allSettled([connection.request('account', params), connection.request('models', params)]);
-    if (client !== connection || provider() !== selected || sequence !== metadataSequence) return;
+    if (sequence !== metadataSequence) return;
+    if (client !== connection || provider() !== selected) {
+      // The notebook went away while loading. Load again when a chat is shown.
+      modelsLoading = false; metadataConnection = undefined; updateControls(); return;
+    }
     if (accountResult.status === 'fulfilled') {
       const account = accountResult.value;
       $('account-status').textContent = accountLabel(selected, account);
@@ -252,7 +270,7 @@ function updateControls() {
   $('send').hidden = !!session?.busy;
   $('stop').hidden = !session?.busy;
   $('connect-notebook').disabled = !ready || connecting || session?.busy || session?.pendingTools;
-  const blankActive = Boolean(session) && !session.messages?.length && !session.threadId;
+  const blankActive = Boolean(session) && !session.messages?.length && !session.threadId && !session.handoff;
   $('new-chat').disabled = !ready || sending || connecting || session?.busy || session?.pendingTools || !client?.supportsChatTabs || blankActive;
   $('new-chat').title = client?.connected && !client.supportsChatTabs ? 'Khởi động lại bridge để dùng nhiều tab chat'
     : blankActive ? 'Tab hiện tại đang trống' : 'Mở tab chat mới';
@@ -262,6 +280,17 @@ function updateControls() {
     onSelect: id => { if (id !== session?.chatId) changeChat('chat/select', id); },
     onClose: client?.supportsChatClose ? closeChat : undefined,
   });
+  const target = handoffTarget();
+  const showHandoff = Boolean(client?.supportsProviderHandoff && target && client.providers.includes(target) && session && !blankActive);
+  $('handoff-panel').hidden = !showHandoff;
+  $('handoff-chat').disabled = !ready || sending || connecting || session?.busy || session?.pendingTools;
+  if (target) $('handoff-chat').textContent = 'Tiếp tục bằng ' + providers[target].name;
+  $('handoff-info').hidden = !session?.handoff;
+  if (session?.handoff) {
+    $('handoff-info').textContent = 'Đã chép lịch sử từ ' + providers[session.handoff.sourceProvider].name +
+      '. Ngữ cảnh sẽ được gửi tới ' + providerName() + ' khi bạn gửi tin nhắn.' +
+      (session.handoff.incomplete ? ' Một phần lịch sử cũ có thể thiếu.' : '');
+  }
   $('attach').disabled = sending;
   for (const button of document.querySelectorAll('[data-provider]')) {
     button.setAttribute('aria-pressed', String(button.dataset.provider === provider()));
@@ -271,7 +300,6 @@ function updateControls() {
     : 'Chuyển nhà cung cấp sẽ mở tab riêng nếu chat đã có nội dung.';
   $('reload-models').disabled = !ready || modelsLoading || sending || session?.busy;
   $('model').disabled = modelsLoading || sending || session?.busy || (provider() !== 'codex' && !models.length);
-  $('prompt').placeholder = `Nhắn cho ${providerName()}…`;
   $('prompt').setAttribute('aria-label', `Tin nhắn cho ${providerName()}`);
   $('allow-execution').disabled = !ready;
   $('activity').classList.toggle('busy', !!session?.busy || connecting);
@@ -286,11 +314,20 @@ function updateControls() {
     : session?.busy || connecting || sending ? 'Chờ tác vụ hiện tại hoàn tất trước khi dừng bridge' : 'Dừng bridge cho mọi sidebar trên máy này';
 }
 
+// The bridge opens projects with the current provider when it can, otherwise with Codex.
+function projectProvider() { return client?.projectProviders?.includes(provider()) ? provider() : 'codex'; }
+
 function updateProjectControls(ready = isReady()) {
+  const { name, source } = projectSources[projectProvider()];
+  const label = `Chat ${name} theo thư mục dự án`;
+  $('project-toggle').title = label; $('project-toggle').setAttribute('aria-label', label);
+  $('project-help').textContent = `Đang dùng ${name}${projectProvider() === provider() ? '' : ` (${providerName()} chưa hỗ trợ thư mục dự án)`}. Mở chat từ ${source} sẽ chép các tin nhắn gần đây sang chat mới; chat gốc giữ nguyên.`;
   $('project-toggle').hidden = !client?.supportsProjectChats;
   const disabled = !ready || sending || connecting || session?.busy || session?.pendingTools;
   $('project-toggle').disabled = disabled;
   $('project-path').disabled = disabled;
+  $('project-browse').hidden = !client?.supportsFolderDialog;
+  $('project-browse').disabled = disabled || choosingFolder;
   $('project-source').disabled = disabled;
   $('project-open').disabled = disabled || !$('project-path').value.trim();
 }
@@ -424,6 +461,7 @@ function renderSession(next, { prepend = false } = {}) {
   const same = sameNotebook && (session.chatId || 'main') === (next.chatId || 'main');
   if (sameNotebook && !same) {
     saveDraft(draftKey());
+    moveReplacedDraft(next);
     restoreDraft(draftKey(next.key, next.chatId));
     workRefreshes.clear();
   }
@@ -455,7 +493,7 @@ function renderSession(next, { prepend = false } = {}) {
   $('project-current').title = next.projectDir || '';
   if (next.chatId) { $('conversation').setAttribute('role', 'tabpanel'); $('conversation').setAttribute('aria-labelledby', 'chat-tab-' + next.chatId); }
   if (pendingModel === next.model) pendingModel = undefined;
-  if (pendingEffort?.model === next.model && pendingEffort?.value === next.effort) pendingEffort = undefined;
+  if (pendingEffort?.model === next.model && (pendingEffort?.value ?? null) === (next.effort ?? null)) pendingEffort = undefined;
   if (messagesChanged) {
     const ids = new Set(next.messages.map(message => message.id));
     for (const [id, element] of rendered) if (!ids.has(id)) { element.remove(); rendered.delete(id); }
@@ -534,7 +572,7 @@ async function openColabConnection(event) {
   if (identity(target.href) !== notebook.key || !new URLSearchParams(target.hash.slice(1)).has('mcpProxyToken')) throw new Error('Kết nối notebook không hợp lệ.');
   const tab = await chrome.tabs.get(panelTabId);
   if (identity(tab.url) !== event.key || notebook?.key !== event.key) throw new Error('Tab đã đổi notebook. Bấm Kết nối notebook lại.');
-  await chrome.tabs.update(panelTabId, { url: target.href });
+  await chrome.tabs.update(panelTabId, { url: target.href, autoDiscardable: false });
   activity('Chấp nhận yêu cầu kết nối MCP trong Colab nếu xuất hiện…');
 }
 
@@ -637,7 +675,9 @@ $('chat-form').addEventListener('submit', async event => {
   const model = $('model').value;
   const scope = chatScope();
   const cacheKey = draftKey(key);
-  const effort = effortOptions[Number($('effort').value)]?.reasoningEffort;
+  const chosenEffort = effortOptions[Number($('effort').value)]?.reasoningEffort;
+  // null clears an earlier choice; it is only needed when there is one.
+  const effort = chosenEffort === null && !session.effort ? undefined : chosenEffort;
   if (files.length && !connection.supportsAttachments) {
     error('Khởi động lại bridge bằng Start Codex Sidebar.cmd để gửi file đính kèm.');
     return;
@@ -701,7 +741,7 @@ function selectEffort() {
 $('effort').addEventListener('input', selectEffort);
 $('effort-reset').addEventListener('click', () => {
   const model = models.find(entry => entry.value === $('model').value);
-  const index = effortOptions.findIndex(option => option.reasoningEffort === model?.defaultEffort);
+  const index = effortOptions.findIndex(option => option.reasoningEffort === (model?.defaultEffort ?? null));
   if (index < 0) return;
   $('effort').value = index;
   selectEffort();
@@ -746,14 +786,14 @@ $('prompt').addEventListener('keydown', event => { if (event.key === 'Enter' && 
 $('load-history').addEventListener('click', async () => {
   const key = notebook?.key;
   const threadId = session?.threadId;
-  const version = sessionVersion;
+  const scope = chatScope(), before = session?.messages[0]?.id;
   const connection = client;
   const button = $('load-history');
   button.disabled = true;
   try {
-    const result = await requestChat('history', { before: session.messages[0]?.id });
+    const result = await requestChat('history', { before });
     if (notebook?.key !== key || client !== connection || session?.threadId !== threadId ||
-        sessionVersion !== version || result.key !== key || result.threadId !== threadId) return;
+        session.chatId !== scope.chatId || session.chatGeneration !== scope.chatGeneration || session.messages[0]?.id !== before || result.key !== key || result.threadId !== threadId) return;
     const conversation = $('conversation');
     const height = conversation.scrollHeight;
     const top = conversation.scrollTop;
@@ -789,10 +829,25 @@ async function changeChat(method, targetChatId, params = {}) {
   }
 }
 $('new-chat').addEventListener('click', () => changeChat('chat/new'));
+$('handoff-chat').addEventListener('click', async () => {
+  if ($('handoff-chat').disabled) return;
+  const target = handoffTarget(), notebookKey = notebook?.key;
+  const text = $('prompt').value, files = [...attachments];
+  $('error').hidden = true;
+  const next = await changeChat('chat/handoff', undefined, { provider: target, notebookKey });
+  if (!next || session?.chatId !== next.chatId || notebook?.key !== notebookKey) return;
+  if (!$('prompt').value) {
+    $('prompt').value = text || 'Tiếp tục công việc đang dở dựa trên lịch sử và tiến độ đã chuyển. Kiểm tra trạng thái notebook hiện tại trước khi thực hiện lại bất kỳ thao tác nào.';
+    attachments = files;
+    renderAttachments();
+  }
+  activity('Đã chuẩn bị ngữ cảnh · Gửi tin nhắn để tiếp tục');
+  $('prompt').focus(); updateControls();
+});
 async function closeChat(id) {
   const tab = session?.chatTabs.find(item => item.id === id);
   if (!tab) return;
-  const activeBlank = id === session.chatId && !session.messages.length && !session.threadId;
+  const activeBlank = id === session.chatId && !session.messages.length && !session.threadId && !session.handoff;
   if (!activeBlank && !confirm(`Ẩn "${tab.title}" khỏi sidebar? Lịch sử trên máy vẫn được giữ.`)) return;
   await changeChat('chat/close', id);
 }
@@ -810,10 +865,28 @@ $('project-path').addEventListener('input', () => {
   if (!trimmed.startsWith('/') && !trimmed.startsWith('~/') && !/^[A-Za-z]:[\\/]/.test(trimmed)) return;
   projectListTimer = setTimeout(listProjectChats, 400);
 });
+$('project-browse').addEventListener('click', async () => {
+  const connection = client, key = notebook?.key, chatId = session?.chatId;
+  const shown = () => notebook?.key === key && session?.chatId === chatId && !$('project-panel').hidden;
+  clearProjectLookup(); choosingFolder = true; updateProjectControls();
+  projectStatus('Chọn thư mục trong cửa sổ vừa mở…');
+  let directory, failure;
+  // The bridge closes an unattended dialog after 5 minutes.
+  try { ({ directory } = await connection.request('folder/choose', { directory: $('project-path').value }, 310_000)); }
+  catch (err) { failure = err.message; }
+  choosingFolder = false; updateProjectControls();
+  if (!shown()) return;
+  if (client !== connection) { projectStatus(); return; }
+  projectStatus(failure);
+  if (directory) $('project-path').value = directory;
+  updateProjectControls();
+  if (!failure && $('project-path').value.trim()) listProjectChats();
+});
 async function listProjectChats() {
   if (!isReady() || changingChat) return;
   const connection = client, lookup = projectLookup = {};
-  projectStatus('Đang tìm chat Codex…');
+  const { name } = projectSources[projectProvider()];
+  projectStatus(`Đang tìm chat ${name}…`);
   updateProjectControls();
   try {
     const { projectDir, chats } = await requestChat('project/list', { notebookKey: notebook.key, directory: $('project-path').value });
@@ -822,11 +895,15 @@ async function listProjectChats() {
     const selected = $('project-source').value;
     $('project-source').replaceChildren(new Option('Chat mới trong dự án', ''));
     for (const chat of chats) {
-      const label = chat.title + (chat.hidden ? ' · đã ẩn' : chat.tabId ? ` · đang mở ở ${chat.tabTitle}` : '');
-      $('project-source').add(new Option(label, chat.id));
+      // Notes come first: the end of a long title is cut off in the list.
+      const note = chat.hidden ? 'Đã ẩn · ' : chat.tabId ? `Đang mở ở ${chat.tabTitle} · ` : '';
+      const option = new Option(note + chat.title, chat.id);
+      option.toggleAttribute('data-other-account', Boolean(chat.otherAccount && !chat.tabId));
+      option.toggleAttribute('data-existing-tab', Boolean(chat.tabId));
+      $('project-source').add(option);
     }
     if (chats.some(chat => chat.id === selected)) $('project-source').value = selected;
-    projectStatus(chats.length ? '' : 'Chưa tìm thấy chat Codex trong thư mục này.');
+    projectStatus(chats.length ? `Tìm thấy ${chats.length} chat ${name}. Chọn trong danh sách ở trên.` : `Chưa tìm thấy chat ${name} trong thư mục này.`);
   } catch (err) {
     if (lookup === projectLookup && connection === client) projectStatus(err.message);
   } finally {
@@ -834,16 +911,22 @@ async function listProjectChats() {
     updateProjectControls();
   }
 }
+$('project-source').addEventListener('change', event => {
+  projectStatus(event.target.selectedOptions[0].hasAttribute('data-other-account')
+    ? 'Chat này thuộc tài khoản Codex khác. Khi mở và nhắn tiếp, nội dung chép sang sẽ được gửi bằng tài khoản hiện tại.' : '');
+});
 async function openProjectChat() {
   if (!isReady() || changingChat) return;
   const notebookKey = notebook.key;
   const directory = $('project-path').value;
   const sourceThreadId = $('project-source').value || undefined;
+  const { name } = projectSources[projectProvider()];
+  const copying = sourceThreadId && !$('project-source').selectedOptions[0].hasAttribute('data-existing-tab');
   $('error').hidden = true;
   projectStatus(sourceThreadId ? 'Đang mở chat…' : 'Đang tạo chat dự án…');
   const next = await changeChat('project/open', undefined, { notebookKey, directory, ...(sourceThreadId ? { sourceThreadId } : {}) });
   if (next) {
-    if (sourceThreadId && next.messages?.some(message => message.imported)) activity(`Đã chép ${next.messages.length} tin nhắn gần đây từ chat Codex.`);
+    if (copying && next.messages?.some(message => message.imported)) activity(`Đã chép ${next.messages.length} tin nhắn gần đây từ chat ${name}.`);
     $('prompt').focus();
   } else if (notebook?.key === notebookKey) projectStatus();
 }

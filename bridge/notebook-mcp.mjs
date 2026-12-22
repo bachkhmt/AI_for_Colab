@@ -5,12 +5,13 @@ import { dynamicTools } from './policy.mjs';
 
 export const errorText = error => error?.data?.message || error?.message || JSON.stringify(error);
 
-// Loopback MCP endpoint that gives one agent CLI the two notebook tools of its own chat.
+// Loopback MCP endpoint that gives one agent CLI the notebook tools of its own chat, and the
+// project file tools when the chat has a project folder.
 // Tool calls become the same messages Codex sends, so SidebarService applies one policy.
 export class NotebookMcpRuntime extends EventEmitter {
   constructor() {
     super();
-    this.pendingTools = new Map(); this.closed = false;
+    this.pendingTools = new Map(); this.closed = false; this.tools = dynamicTools();
     this.rpc = {
       reply: (id, result) => { this.pendingTools.get(id)?.resolve(result); this.pendingTools.delete(id); },
       rejectRequest: (id, message) => { this.pendingTools.get(id)?.reject(new Error(message)); this.pendingTools.delete(id); },
@@ -33,7 +34,7 @@ export class NotebookMcpRuntime extends EventEmitter {
     this.mcp?.close(); this.mcp?.closeAllConnections();
   }
 
-  mcpTools() { return dynamicTools().map(({ name, description, inputSchema }) => ({ name, description, inputSchema })); }
+  mcpTools() { return this.tools.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })); }
   checkToolResult() {}
 
   async handleMcp(req, res) {
@@ -58,7 +59,7 @@ export class NotebookMcpRuntime extends EventEmitter {
       else if (request.method === 'ping') response.result = {};
       else if (request.method === 'tools/list') response.result = { tools: this.mcpTools() };
       else if (request.method === 'tools/call') {
-        if (!this.turn || this.turn.interrupted || !dynamicTools().some(tool => tool.name === request.params?.name)) throw new Error('Lượt chat hoặc công cụ không còn hợp lệ.');
+        if (!this.turn || this.turn.interrupted || !this.tools.some(tool => tool.name === request.params?.name)) throw new Error('Lượt chat hoặc công cụ không còn hợp lệ.');
         const id = randomUUID();
         const result = await new Promise((resolve, reject) => {
           this.pendingTools.set(id, { resolve, reject });

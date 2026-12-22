@@ -4,7 +4,6 @@ import { randomUUID } from 'node:crypto';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { JsonProcess } from './protocol.mjs';
-import { dynamicTools } from './policy.mjs';
 import { NotebookMcpRuntime, errorText } from './notebook-mcp.mjs';
 import { resolveMacExecutable, macosEnvironment } from './executables.mjs';
 
@@ -12,6 +11,7 @@ const MISSING = 'Chưa tìm thấy Claude Code. Cài theo https://code.claude.co
 const LOGIN = 'Claude Code chưa đăng nhập hoặc phiên đăng nhập đã hết hạn. Chạy claude auth login trong Terminal rồi gửi lại.';
 const DISCONNECTED = 'Claude đã ngắt kết nối. Kiểm tra notebook trước khi gửi lại tin nhắn.';
 const CONTEXT_LOST = 'Claude Code không còn lưu phiên của chat này. Lượt này bắt đầu ngữ cảnh mới; các tin nhắn cũ vẫn hiển thị nhưng Claude không đọc được.';
+const COPY_ONLY = 'Claude Code không còn lưu phiên của chat này. Claude chỉ còn đọc được phần đã chép từ chat dự án, không đọc được các tin nhắn sau đó.';
 // The CLI writes larger results to a file, which this agent has no tool to read.
 export const MAX_RESULT_CHARS = 500_000;
 
@@ -31,7 +31,8 @@ export function claudeEnvironment({ platform = process.platform, env = process.e
   return Object.assign(result, {
     // Notebook tools have their own deadlines; the CLI default for HTTP servers is 60 seconds.
     MCP_TOOL_TIMEOUT: '600000', CLAUDE_CODE_MCP_TOOL_IDLE_TIMEOUT: '0', MAX_MCP_OUTPUT_TOKENS: '200000', ENABLE_TOOL_SEARCH: 'false',
-    CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1', CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1', DISABLE_AUTOUPDATER: '1',
+    // The CLI keeps updating itself as usual, so new models appear without extra steps.
+    CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1', CLAUDE_CODE_DISABLE_CLAUDE_MDS: '1',
   });
 }
 
@@ -71,8 +72,6 @@ export function claudeModels(models = []) {
     const efforts = model.supportsEffort === false ? [] : model.supportedEffortLevels || [];
     return { id: model.value, model: model.value, isDefault,
       displayName: isDefault ? 'Mặc định' + (target ? ` (${versioned(target)})` : '') : versioned(model),
-      // The handshake lists effort levels without marking the model's own default.
-      defaultReasoningEffort: ['medium', 'high'].find(level => efforts.includes(level)),
       supportedReasoningEfforts: efforts.map(reasoningEffort => ({ reasoningEffort })) };
   });
 }
@@ -91,8 +90,8 @@ export function claudeAccount(account) {
 // The CLI owns sign-in; the bridge never reads its credentials. Built-in tools, user settings
 // and other MCP servers stay off, so the notebook endpoint is the only thing it can reach.
 export class ClaudeRuntime extends NotebookMcpRuntime {
-  constructor(cwd, { catalog = false, command = claudeCommand, instructions, startupTimeoutMs = 45_000, interruptTimeoutMs = 5000, idleTimeoutMs = 300_000 } = {}) {
-    super(); Object.assign(this, { cwd, catalog, command, instructions, startupTimeoutMs, interruptTimeoutMs, idleTimeoutMs });
+  constructor(cwd, { catalog = false, command = claudeCommand, instructions, tools, startupTimeoutMs = 45_000, interruptTimeoutMs = 5000, idleTimeoutMs = 300_000 } = {}) {
+    super(); Object.assign(this, { cwd, catalog, command, instructions, startupTimeoutMs, interruptTimeoutMs, idleTimeoutMs, ...(tools ? { tools } : {}) });
   }
 
   mcpTools() { return super.mcpTools().map(tool => ({ ...tool, _meta: { 'anthropic/maxResultSizeChars': MAX_RESULT_CHARS } })); }
@@ -111,6 +110,9 @@ export class ClaudeRuntime extends NotebookMcpRuntime {
       this.resumable = method === 'thread/resume';
       this.threadId = this.resumable ? params.threadId : randomUUID();
       this.instructions = params.developerInstructions;
+      // Text copied from another chat; a new CLI session does not know it yet.
+      this.importedContext = params.importedContext;
+      this.hasAnswers = params.hasAnswers;
       return { thread: { id: this.threadId }, model: params.model };
     }
     if (method === 'turn/start') {
@@ -176,7 +178,7 @@ export class ClaudeRuntime extends NotebookMcpRuntime {
         active.controls.delete(response.request_id);
         settle?.(response.response, response.subtype === 'success' ? null : new Error(response.error || 'Claude từ chối yêu cầu.'));
       } else if (message.type === 'control_request') {
-        // Nothing here may grant the CLI more than its two allowed tools.
+        // Nothing here may grant the CLI more than its allowed tools.
         try { active.write({ type: 'control_response', response: { subtype: 'error', request_id: message.request_id, error: 'Not permitted in the Colab sidebar.' } }); } catch { /* The process is exiting. */ }
       } else {
         if (message.startup_failure_reason === 'resume_target_not_found' || message.errors?.some(text => /no conversation found/i.test(text))) active.missingSession = true;
@@ -221,13 +223,14 @@ export class ClaudeRuntime extends NotebookMcpRuntime {
         headers: { Authorization: `Bearer ${this.token}` } } } }), { mode: 0o600 });
       check();
       const active = this.process = await this.spawnProcess([
-        '--mcp-config', config, '--allowedTools', dynamicTools().map(tool => 'mcp__notebook__' + tool.name).join(','),
+        '--mcp-config', config, '--allowedTools', this.tools.map(tool => 'mcp__notebook__' + tool.name).join(','),
         '--system-prompt', `${this.instructions || 'Use only the bound notebook MCP tools.'}\nThe notebook tools have the mcp__notebook__ prefix. Use only those tools.`,
         ...(params.model && params.model !== 'default' ? ['--model', params.model] : []),
         ...(params.effort ? ['--effort', params.effort] : []),
         this.resumable ? '--resume' : '--session-id', this.threadId,
       ]);
       active.key = JSON.stringify([params.model, params.effort]);
+      active.importedContext = this.resumable ? null : this.importedContext;
       active.exited.then(() => this.onExit(active));
       check();
       const { account } = await this.initialize(active);
@@ -248,7 +251,9 @@ export class ClaudeRuntime extends NotebookMcpRuntime {
       if (!error.missingSession || !this.resumable) throw error;
       // The CLI removes old transcripts. Keep the thread ID, and say that the context is gone.
       this.resumable = false;
-      this.notify('error', { message: CONTEXT_LOST });
+      // Nothing is lost when a copied chat has not been answered yet: its text is sent again.
+      if (!this.importedContext) this.notify('error', { message: CONTEXT_LOST });
+      else if (this.hasAnswers) this.notify('error', { message: COPY_ONLY });
       await this.launch(params, check);
     }
   }
@@ -274,6 +279,8 @@ export class ClaudeRuntime extends NotebookMcpRuntime {
       await this.ensureProcess(params, check);
       check();
       turn.sent = true; this.resumable = true;
+      if (this.process.importedContext) content = [{ type: 'text', text: this.process.importedContext }, ...content];
+      this.process.importedContext = null;
       this.process.write({ type: 'user', message: { role: 'user', content }, parent_tool_use_id: null, session_id: this.threadId });
     } catch (error) {
       await this.stopProcess();
@@ -285,6 +292,7 @@ export class ClaudeRuntime extends NotebookMcpRuntime {
     if (this.turn !== turn) return;
     clearTimeout(turn.timer);
     if (turn.interrupted || this.closed) status = 'interrupted';
+    if (status === 'completed') this.hasAnswers = true;
     this.notify('turn/completed', { turn: { id: turn.id, status, ...(status === 'failed' ? { error: { message: errorText(error) } } : {}) } });
     this.turn = null;
     turn.settle();

@@ -44,8 +44,8 @@ test('Claude starts nothing until selected and lists live models without exposin
   const { service, session, runtimes, launches } = await fixture(t);
   assert.equal(service.snapshot(session).provider, 'codex'); assert.equal(runtimes.length, 0);
   const [models, account] = await Promise.all([service.models('claude'), service.account('claude')]);
-  assert.deepEqual(models.map(model => [model.model, model.displayName, model.isDefault, model.defaultReasoningEffort]),
-    [['default', 'Mặc định (Big 9)', true, 'medium'], ['big', 'Big 9', false, 'medium'], ['small', 'Small', false, undefined]]);
+  assert.deepEqual(models.map(model => [model.model, model.displayName, model.isDefault]),
+    [['default', 'Mặc định (Big 9)', true], ['big', 'Big 9', false], ['small', 'Small', false]]);
   assert.deepEqual(models[2].supportedReasoningEfforts, []);
   assert.deepEqual(account, { loggedIn: true, type: 'claude', plan: 'max', providers: undefined });
   assert.equal((await launches(runtimes[0])).length, 1, 'Parallel metadata requests share one process');
@@ -86,15 +86,19 @@ test('a Claude chat resumes after model, tab and bridge changes, and reset start
   await say('one'); const thread = session.threadId, runtime = service.runtime(session);
   assert.equal(await say('history', 'small'), 'one|history');
   assert.deepEqual((await launches(runtime)).map(({ args }) => args.includes('--resume')), [false, true]);
+  await service.send(session, 'history', 'small', [], 'high'); await finish(); assert.equal(session.effort, 'high');
+  await service.send(session, 'history', 'small'); await finish(); assert.equal(session.effort, 'high', 'A missing effort keeps the choice');
+  await service.send(session, 'history', 'small', [], null); await finish(); assert.equal(session.effort, undefined, 'null returns to the default');
+  assert.equal((await launches(runtime)).at(-1).args.includes('--effort'), false);
   const chat = session.chatId;
   await service.createChat(session); assert.equal(runtime.closed, true); assert.equal(session.provider, 'claude');
   await service.selectChat(session, chat); assert.equal(session.threadId, thread);
-  assert.equal(await say('history', 'small'), 'one|history|history');
+  assert.equal(await say('history', 'small'), 'one' + '|history'.repeat(5));
   await service.close();
   const restored = create(); t.after(() => restored.close()); await restored.load();
   const reopened = await restored.open({ url }); assert.equal(reopened.provider, 'claude'); assert.equal(reopened.threadId, thread);
   await restored.send(reopened, 'history'); await finish(restored, reopened);
-  assert.equal(last(reopened), 'one|history|history|history');
+  assert.equal(last(reopened), 'one' + '|history'.repeat(6));
   await restored.reset(reopened);
   await restored.send(reopened, 'history'); await finish(restored, reopened);
   assert.equal(last(reopened), 'history'); assert.notEqual(reopened.threadId, thread);

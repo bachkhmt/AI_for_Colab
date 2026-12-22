@@ -1,0 +1,22 @@
+# Kế hoạch chuyển tiếp phiên Claude ↔ Codex (T2)
+
+## Tiêu chí
+- Trong tab có lịch sử của Claude/Codex, nút Tiếp tục bằng nhà cung cấp còn lại tạo tab riêng, sao chép ngữ cảnh, tiến độ và thư mục dự án (nếu có). Chỉ cho phép sau khi lượt và công cụ đang dùng đã kết thúc/dừng; giữ kết nối notebook, không phát lại tool, tắt quyền chạy cell theo mặc định của tab mới. Chuyển provider bình thường vẫn tạo chat trống.
+- Không yêu cầu bên nguồn sinh thêm câu trả lời. Chuyển được khi đã hết hạn mức và khi bridge khởi động lại. Bản chuyển chứa toàn bộ tin, kể cả yêu cầu chưa trả lời, đoạn Claude/Codex đang viết dở, dấu lỗi và lịch sử hoạt động hiện còn lưu trên bridge. Bổ sung dữ liệu văn bản của tool/attachment từ transcript gốc nếu đọc được (chỉ phiên gắn với tab, nhánh hiện tại, không system/thinking hoặc mã hoá ảnh). Nếu transcript chưa có/không đọc được, vẫn chuyển lịch sử bridge và nêu giới hạn trong ngữ cảnh. Thu thập thông tin tiến độ thật (trạng thái lời gọi, kết quả, lỗi, cell còn chạy), không suy diễn từ label hoàn tất.
+- Bảo toàn bản chuyển trong lịch sử tab mới, kể cả trước lượt gửi đầu tiên, reload, đổi tab và chuyển ngược nhiều lần. Không nhân bản phần context đã chuyển cùng các tin đã nhập. Giữ nguồn nguyên vẹn. Xóa context khi reset hoặc tạo chat thường. Duy trì các cơ chế lưu và tính nguyên tử/stale scope hiện có.
+- Nạp ngữ cảnh lịch sử vào Codex qua thread/inject_items, vào Claude qua importedContext. Nạp phần gần nhất có giới hạn 48k ký tự; phần đầy đủ trong snapshot cục bộ, có tool chỉ đọc theo trang (handoff_read) được cấp riêng cho tab nhận để lấy phần trước/chi tiết. Dữ liệu là lịch sử, không phải lệnh gọi tool để phát lại; chỉ gửi sang nhà cung cấp nhận khi người dùng gửi lời nhắn tiếp. Nhắc đọc notebook hiện tại trước khi sửa/chạy lại; nếu cell đã chạy thì xem status/output hoặc chờ. Không đưa thông tin đăng nhập, raw hình ảnh/base64 hay suy luận nội bộ vào phần text. Báo giới hạn rõ ràng khi lịch sử bị cắt hoặc transcript không còn. Ảnh chưa được chuyển trực tiếp.
+- Nút riêng xuất hiện chỉ khi bridge hỗ trợ và tab có context; đưa prompt tiếp tục mặc định vào composer, người dùng có thể sửa, chọn model rồi gửi. Không gọi model khi chỉ chuyển tab. Chỉ Claude↔Codex theo yêu cầu hai chiều; OpenCode giữ hành vi hiện có.
+
+## Tệp
+- bridge/handoff.mjs: tạo snapshot có trang, format tin/hoạt động, nạp phần gần nhất, tool đọc theo trang; parse transcript nguồn theo giới hạn an toàn.
+- bridge/claude-history.mjs: tái sử dụng bộ đọc jsonl theo nhánh, cho phép session headless đã gắn chính xác với cwd; đọc dữ liệu lịch sử bổ sung.
+- bridge/runtime.mjs: tạo handoff qua changeChat/commitChat, giữ snapshot, cấp tool đọc, nạp context đúng provider, ghi trạng thái kết thúc lượt, reset và eviction. Dùng API local thread/turns/list + thread/items/list cho Codex nếu có; fallback bridge khi lỗi.
+- bridge/session-store.mjs: serialize metadata snapshot cục bộ, không đưa các trang vào index. bridge/server.mjs và extension/bridge-client.js: capability và RPC có scope của tab/notebook. extension/sidepanel.{html,css,js}: thao tác hai chiều, trạng thái, prompt; README/docs quyền riêng tư ghi giới hạn.
+- tests/handoff.test.mjs: kiểm tra hai chiều, quota/lượt lỗi, tool/history chưa/đã có transcript, giới hạn trang, tab gốc, restart, scope, reset, chuyển nhiều lần, lỗi tạo thread/inject; kiểm thử hồi quy UI bằng test hiện có nếu phù hợp.
+
+## Kiểm tra
+Chạy test mục tiêu và npm test theo project. Tôn trọng quy tắc của người dùng về kiểm thử thủ công nếu người dùng yêu cầu chạy test thử app trong Space; tác vụ triển khai này dùng kiểm tra kỹ thuật và regression tests. Đọc diff cuối, critic/reviewer độc lập theo AGENTS.md.
+
+## Điều chỉnh sau critic
+- Xác minh transcript Claude bằng UUID và cwd workspace hash của tab (không dùng projectDir); lọc nội dung đã nạp bằng prefix riêng, bỏ lời gọi/kết quả handoff_read. Ghi lại nội dung native text có sẵn nhưng không hứa khử bí mật nằm trong text do user/tool cung cấp. Native đọc có giới hạn 32 MiB, 8 MiB ký tự snapshot mới, deadline Codex 20 giây và phân trang; cảnh báo khi thiếu/cắt. Snapshot đã chuyển lưu theo tab, tái sử dụng các trang cũ và thêm phần source mới; không gửi lại các tin nhập trong lịch sử nguồn.
+- `handoff` được truyền/clear tường minh khi đóng/chuyển tab, load, reset, eviction; snapshot chỉ đưa metadata ngắn ra front end. RPC buộc đúng notebookKey/chatId/chatGeneration, checkBinding ngay trước commit; lock switching bao trùm thu thập. UI nêu nội dung được chuyển khi gửi và điền yêu cầu tiếp tục, model chưa chạy.

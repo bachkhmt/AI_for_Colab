@@ -4,12 +4,13 @@ import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { timingSafeEqual, randomUUID } from 'node:crypto';
 import { WebSocketServer, WebSocket } from 'ws';
-import { SidebarService, PROVIDERS } from './runtime.mjs';
+import { SidebarService, PROVIDERS, PROJECT_PROVIDERS } from './runtime.mjs';
 import { MAX_ATTACHMENT_PAYLOAD } from './attachments.mjs';
 import { encodeWork, sendBounded } from './work-stream.mjs';
 import { acquireProcessLock } from './process-lock.mjs';
 import { IdleShutdown } from './idle-shutdown.mjs';
 import { projectIdentity } from './bridge-control.mjs';
+import { chooseFolder, folderDialogSupported } from './folder-dialog.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const stateDir = process.env.COLAB_CODEX_STATE_DIR || path.join(root, '.state');
@@ -64,11 +65,16 @@ service.on('event', event => {
   }
 });
 wss.on('connection', (ws, request) => {
-  const client = { ws, origin: request.headers.origin, authenticated: false, session: null, workStreams: new Map() };
+  const client = { ws, origin: request.headers.origin, authenticated: false, session: null, workStreams: new Map(), closed: new AbortController() };
   const timer = setTimeout(() => ws.close(1008, 'Authentication timeout'), 5000);
   clients.add(client);
   ws.on('error', () => {});
-  ws.on('close', () => { clearTimeout(timer); clients.delete(client); service.release(client.session, client); service.detach(client.session, client); });
+  ws.on('close', code => {
+    clearTimeout(timer); clients.delete(client); client.closed.abort();
+    // Chrome sends 1001 when the panel closes. Any other code is a dropped or replaced socket.
+    if (code === 1001) service.release(client.session, client); else service.holdConnection(client.session, client);
+    service.detach(client.session, client);
+  });
   ws.on('message', async data => {
     let message;
     try {
@@ -78,7 +84,8 @@ wss.on('connection', (ws, request) => {
         if (method !== 'auth' || !validToken(params.token)) { ws.close(1008, 'Invalid pairing key'); return; }
         clearTimeout(timer); client.authenticated = true; client.workDelta = params.capabilities?.workDelta === true;
         client.chatTabs = params.capabilities?.chatTabs === true;
-        send(ws, { id, result: { version: '0.1.0', attachments: true, workDelta: true, chatTabs: true, projectChats: 2, chatClose: true, providers: true, providerList: Object.keys(PROVIDERS), bridgeControl: true, managed } }); return;
+        client.panelId = /^[\w-]{16,64}$/.test(params.capabilities?.panelId) ? params.capabilities.panelId : null;
+        send(ws, { id, result: { version: '0.1.0', attachments: true, workDelta: true, chatTabs: true, projectChats: 2, projectProviders: PROJECT_PROVIDERS, folderDialog: folderDialogSupported(), chatClose: true, providerHandoff: true, providers: true, providerList: Object.keys(PROVIDERS), bridgeControl: true, managed } }); return;
       }
       let result;
       if (method === 'bridge/status') {
@@ -94,15 +101,16 @@ wss.on('connection', (ws, request) => {
       if (closing || stopRequested) throw new Error('Bridge đang dừng.');
       if (method === 'bind') {
         const next = service.bind(params);
-        if (client.session !== next) { service.release(client.session, client); service.detach(client.session, client); }
+        if (client.session !== next) { client.bindingId = (client.bindingId || 0) + 1; service.release(client.session, client); service.detach(client.session, client); }
         client.session = next;
+        service.adoptConnection(next, client);
         const generation = client.bindGeneration = (client.bindGeneration || 0) + 1;
         await service.open(params, client);
         if (generation !== client.bindGeneration || ws.readyState !== WebSocket.OPEN) throw new Error('Notebook đã thay đổi.');
         result = service.snapshot(next);
       }
       else if (method === 'unbind') {
-        client.bindGeneration = (client.bindGeneration || 0) + 1;
+        client.bindGeneration = (client.bindGeneration || 0) + 1; client.bindingId = (client.bindingId || 0) + 1;
         service.release(client.session, client); service.detach(client.session, client); client.session = null; result = {};
       }
       else if (method === 'models') {
@@ -111,6 +119,8 @@ wss.on('connection', (ws, request) => {
           ({ id, model, displayName, isDefault, defaultReasoningEffort, supportedReasoningEfforts }));
       } else if (method === 'account') {
         result = await service.account(params.provider);
+      } else if (method === 'folder/choose') {
+        result = { directory: await chooseFolder(params.directory, { signal: client.closed.signal }) };
       } else {
         const session = client.session;
         if (!session) throw new Error('Chọn notebook trước.');
@@ -132,16 +142,18 @@ wss.on('connection', (ws, request) => {
         else if (method === 'chat/new') result = await service.createChat(session);
         else if (method === 'chat/select') result = await service.selectChat(session, params.targetChatId);
         else if (method === 'chat/close') result = await service.closeChat(session, params.targetChatId);
-        else if (method === 'project/list' || method === 'project/open') {
-          const binding = client.bindGeneration;
+        else if (method === 'project/list' || method === 'project/open' || method === 'chat/handoff') {
+          // Binding the same notebook again, for example after a title change, keeps the request valid.
+          const binding = client.bindingId;
           const checkBinding = () => {
-            if (!client.chatTabs || client.session !== session || client.bindGeneration !== binding || ws.readyState !== WebSocket.OPEN ||
+            if (!client.chatTabs || client.session !== session || client.bindingId !== binding || ws.readyState !== WebSocket.OPEN ||
                 params.notebookKey !== session.key || params.chatId !== session.chatId || params.chatGeneration !== session.chatGeneration) {
-              throw new Error('Notebook hoặc tab chat đã thay đổi. Mở lại mục dự án rồi thử lại.');
+              throw new Error('Notebook hoặc tab chat đã thay đổi. Thử lại từ tab hiện tại.');
             }
           };
           checkBinding();
-          result = method === 'project/list' ? await service.listProjectChats(session, params, checkBinding)
+          if (method === 'chat/handoff') result = await service.handoffChat(session, params.provider, checkBinding);
+          else result = method === 'project/list' ? await service.listProjectChats(session, params, checkBinding)
             : await service.openProjectChat(session, params, checkBinding);
         }
         else if (method === 'provider/select') {

@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { EventEmitter, once } from 'node:events';
-import { mkdtemp, mkdir, writeFile, rm } from 'node:fs/promises';
+import { mkdtemp, mkdir, realpath, writeFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { SidebarService } from '../bridge/runtime.mjs';
@@ -110,8 +110,24 @@ try {
   await rm(path.join(replaced.CLAUDE_CONFIG_DIR, 'projects'), { recursive: true, force: true });
   await say('After cleanup', 'default'); assert.match(errors.join(), /ngữ cảnh mới/); assert.equal(session.threadId, threadId);
   assert.equal(session.messages.filter(message => message.role === 'assistant').at(-1)?.text, ANSWER);
+  // A copied project chat reaches the real CLI once, with read-only project tools and no project settings.
+  const project = path.join(await realpath(temp), 'project'), source = '00000000-0000-4000-8000-000000000001';
+  const folder = path.join(replaced.CLAUDE_CONFIG_DIR, 'projects', project.replace(/[^a-zA-Z0-9]/g, '-'));
+  await mkdir(project); await mkdir(folder, { recursive: true }); await writeFile(path.join(project, 'CLAUDE.md'), 'LEAK_PROJECT');
+  const saved = { cwd: project, sessionId: source, isSidechain: false, entrypoint: 'cli' };
+  await writeFile(path.join(folder, source + '.jsonl'), [
+    { ...saved, type: 'user', uuid: 'a', parentUuid: null, message: { role: 'user', content: 'COPIED_QUESTION' } },
+    { ...saved, type: 'assistant', uuid: 'b', parentUuid: 'a', message: { role: 'assistant', stop_reason: 'end_turn', content: [{ type: 'text', text: 'COPIED_ANSWER' }] } },
+  ].map(line => JSON.stringify(line)).join('\n'));
+  errors.length = 0;
+  assert.deepEqual((await service.listProjectChats(session, { directory: project }, () => {})).chats, [{ id: source, title: 'COPIED_QUESTION' }]);
+  await service.openProjectChat(session, { directory: project, sourceThreadId: source }, () => {});
+  await say('First project message', 'default'); await say('Second project message', 'default'); assert.deepEqual(errors, []);
+  const last = requests.at(-1); assert.ok(text(last.messages).includes('First project message'));
+  assert.equal(text(last.messages).split('COPIED_ANSWER').length, 2, 'The copied chat is in the conversation once');
+  assert.ok(last.tools.some(tool => tool.name === 'mcp__notebook__project_read_file')); assert.equal(text(last).includes('LEAK_PROJECT'), false);
   assert.deepEqual(problems, []);
-  console.log(JSON.stringify({ passed: true, models: models.map(model => model.displayName), modelRequests: requests.length, notebookCalls: calls, resumed: true, interrupted: true }));
+  console.log(JSON.stringify({ passed: true, models: models.map(model => model.displayName), modelRequests: requests.length, notebookCalls: calls, resumed: true, interrupted: true, projectChat: true }));
 } finally {
   clearTimeout(deadline); await service.close();
   modelServer.closeAllConnections(); await new Promise(resolve => modelServer.close(resolve));

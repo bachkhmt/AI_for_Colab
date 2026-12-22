@@ -17,7 +17,10 @@ from websockets.exceptions import ConnectionClosed
 from websockets.typing import Subprotocol
 
 
-MAX_COLAB_MESSAGE_BYTES = 8 * 1024 * 1024
+# A reply above MAX_RESULT_BYTES is refused on its own. Only a frame above
+# MAX_COLAB_MESSAGE_BYTES still closes the notebook connection.
+MAX_RESULT_BYTES = 8 * 1024 * 1024
+MAX_COLAB_MESSAGE_BYTES = 64 * 1024 * 1024
 
 
 class ColabBrowserDisconnected(Exception):
@@ -41,6 +44,9 @@ class SidebarWebSocketServer(colab_session.ColabWebSocketServer):
             origins=self.allowed_origins,
             process_request=self._validate_authorization,
             max_size=MAX_COLAB_MESSAGE_BYTES,
+            # Loopback needs no keepalive. A sleeping computer or a busy tab
+            # would miss the 20 second pong and lose the notebook.
+            ping_interval=None,
         )
         self.port = self._server.sockets[0].getsockname()[1]
         return self
@@ -60,27 +66,67 @@ class SidebarWebSocketServer(colab_session.ColabWebSocketServer):
             self.disconnected.set()
 
 
-async def wait_for_colab(dispatch, server, timeout):
+async def wait_for_colab(operation, server):
+    """Wait as long as the notebook connection lives. The bridge owns every deadline."""
     if server.disconnected.is_set():
+        operation.close()
         raise ColabBrowserDisconnected
-    operation = asyncio.create_task(dispatch())
+    task = asyncio.create_task(operation)
     disconnected = asyncio.create_task(server.disconnected.wait())
-    tasks = (operation, disconnected)
     try:
-        done, _ = await asyncio.wait(tasks, timeout=timeout, return_when=asyncio.FIRST_COMPLETED)
-        if operation in done:
-            return operation.result()
-        if disconnected in done:
-            raise ColabBrowserDisconnected
-        raise TimeoutError
+        await asyncio.wait((task, disconnected), return_when=asyncio.FIRST_COMPLETED)
+        if task.done():
+            return task.result()
+        raise ColabBrowserDisconnected
     finally:
-        for task in tasks:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        for pending in (task, disconnected):
+            pending.cancel()
+        await asyncio.gather(task, disconnected, return_exceptions=True)
 
 
 def emit(value):
     print(json.dumps(value, ensure_ascii=True), flush=True)
+
+
+def exceeds_result_limit(result):
+    # The escaped length is an upper bound, so most replies are measured once.
+    if len(json.dumps(result)) <= MAX_RESULT_BYTES:
+        return False
+    return len(json.dumps(result, ensure_ascii=False).encode("utf-8", "surrogatepass")) > MAX_RESULT_BYTES
+
+
+async def dispatch(client, method, params):
+    if method == "tools/list":
+        tools = await client.list_tools()
+        return {"tools": [tool.model_dump(mode="json", by_alias=True, exclude_none=True) for tool in tools]}
+    if method == "tools/call":
+        response = await client.call_tool(params["name"], params.get("arguments", {}), raise_on_error=False)
+        result = {
+            "content": [item.model_dump(mode="json", by_alias=True, exclude_none=True) for item in response.content],
+            "isError": response.is_error,
+        }
+        if response.structured_content is not None:
+            result["structuredContent"] = response.structured_content
+        return result
+    raise ValueError(f"Unsupported method: {method}")
+
+
+async def handle(client, server, line):
+    """Answer one request. Requests run independently, so a long cell never blocks a read."""
+    request_id = None
+    try:
+        message = json.loads(line)
+        request_id = message["id"]
+        result = await wait_for_colab(dispatch(client, message["method"], message.get("params", {})), server)
+        if exceeds_result_limit(result):
+            emit({"id": request_id, "error": {"code": "COLAB_OUTPUT_TOO_LARGE", "message": "Colab reply is too large."}})
+        else:
+            emit({"id": request_id, "result": result})
+    except ColabBrowserDisconnected:
+        code = "COLAB_OUTPUT_DISCONNECTED" if server.close_code == 1009 else "COLAB_DISCONNECTED"
+        emit({"id": request_id, "error": {"code": code, "message": "Colab browser WebSocket closed."}})
+    except Exception as error:
+        emit({"id": request_id, "error": {"message": str(error)}})
 
 
 def open_in_sidebar(url, *args, **kwargs):
@@ -103,43 +149,16 @@ async def main():
             server.add_middleware(middleware)
         async with Client(server) as client:
             emit({"method": "ready", "params": {}})
-            while True:
-                line = await asyncio.to_thread(sys.stdin.readline)
-                if not line:
-                    break
-                message = None
-                try:
-                    message = json.loads(line)
-                    method = message["method"]
-                    params = message.get("params", {})
-                    timeout = params.get("timeoutMs", 120_000) / 1000
-                    async def dispatch():
-                        if method == "tools/list":
-                            tools = await client.list_tools()
-                            return {"tools": [tool.model_dump(mode="json", by_alias=True, exclude_none=True) for tool in tools]}
-                        if method == "tools/call":
-                            response = await client.call_tool(params["name"], params.get("arguments", {}), raise_on_error=False)
-                            result = {
-                                "content": [item.model_dump(mode="json", by_alias=True, exclude_none=True) for item in response.content],
-                                "isError": response.is_error,
-                            }
-                            if response.structured_content is not None:
-                                result["structuredContent"] = response.structured_content
-                            return result
-                        raise ValueError(f"Unsupported method: {method}")
-                    result = await wait_for_colab(dispatch, proxy.wss, timeout)
-                    emit({"id": message["id"], "result": result})
-                except ColabBrowserDisconnected:
-                    code = "COLAB_OUTPUT_TOO_LARGE" if proxy.wss.close_code == 1009 else "COLAB_DISCONNECTED"
-                    emit({"id": message["id"], "error": {"code": code, "message": "Colab browser WebSocket closed."}})
-                    break
-                except TimeoutError:
-                    emit({"id": message["id"], "error": {"code": "COLAB_TIMEOUT", "message": "Colab operation timed out. Reconnect the notebook; do not automatically repeat edits or execution."}})
-                    # A canceled frontend operation may still be running remotely.
-                    # Do not consume queued requests on this transport.
-                    break
-                except Exception as error:
-                    emit({"id": (message or {}).get("id"), "error": {"message": str(error)}})
+            requests = set()
+            try:
+                while line := await asyncio.to_thread(sys.stdin.readline):
+                    task = asyncio.create_task(handle(client, proxy.wss, line))
+                    requests.add(task)
+                    task.add_done_callback(requests.discard)
+            finally:
+                for task in requests:
+                    task.cancel()
+                await asyncio.gather(*requests, return_exceptions=True)
     finally:
         with contextlib.suppress(Exception):
             await proxy.cleanup()

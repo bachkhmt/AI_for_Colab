@@ -46,6 +46,8 @@ export async function probeBridge(config, root, options) {
     if (error.code === 'ECONNREFUSED') return null;
     // A resetting socket is not proof of a healthy bridge. Wait for it to become
     // authenticated or fully offline; never launch merely because it reset.
+    // The WebSocket server refuses new connections with 503 while it closes.
+    if (/server response: 503/.test(error.message)) return { stopping: true };
     if (['BRIDGE_STOPPING', 'ECONNRESET', 'EPIPE', 1001, 1006].includes(error.code)) return { stopping: true };
     throw error;
   }

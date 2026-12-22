@@ -6,7 +6,8 @@ const metadata = ({ key, title, threadId, model, effort, provider, projectDir, c
   ({ key, title, threadId, model, effort, ...(provider ? { provider } : {}), ...(projectDir ? { projectDir } : {}),
     ...(chatId ? { chatId, chatTabs, nextChatNumber } : {}), ...(hiddenChatTabs?.length ? { hiddenChatTabs } : {}) });
 const digest = text => createHash('sha256').update(text).digest('hex');
-const serialize = entry => JSON.stringify({ ...metadata(entry), messages: entry.messages.slice(-300) });
+const serialize = entry => JSON.stringify({ ...metadata(entry), messages: entry.messages.slice(-300),
+  ...(entry.handoff ? { handoff: entry.handoff } : {}) });
 
 // One atomic file per notebook. The small index is committed after history files;
 // histories are authoritative if a crash leaves the index metadata behind.

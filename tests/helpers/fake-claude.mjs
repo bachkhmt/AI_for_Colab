@@ -39,9 +39,9 @@ function answer(text) {
   out({ type: 'result', subtype: 'success', is_error: false, result: text });
 }
 async function prompt(content) {
-  const text = content.find(part => part.type === 'text').text;
+  const texts = content.filter(part => part.type === 'text').map(part => part.text), text = texts.at(-1);
   interrupted = false;
-  history.push(text); writeFileSync(transcript, JSON.stringify(history));
+  history.push(...texts); writeFileSync(transcript, JSON.stringify(history));
   out({ type: 'system', subtype: 'init', mcp_servers: [{ name: 'notebook', status: mode === 'mcp-failed' ? 'failed' : 'connected' }] });
   if (text === 'crash') process.exit(7);
   if (text === 'wait' || text === 'stubborn') return;
@@ -54,6 +54,11 @@ async function prompt(content) {
   if (text === 'permission') { out({ type: 'control_request', request_id: 'p1', request: { subtype: 'can_use_tool', tool_name: 'Bash' } }); return; }
   if (text === 'image') { answer(JSON.stringify(content.find(part => part.type === 'image').source)); return; }
   if (text === 'history') { answer(history.join('|')); return; }
+  if (text.startsWith('project ')) { answer(await tool('project_read_file', { path: text.slice(8) })); return; }
+  if (text === 'tools') {
+    const response = await fetch(server.url, { method: 'POST', headers: { ...server.headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: ++sequence, method: 'tools/list' }) });
+    answer((await response.json()).result.tools.map(item => item.name).join()); return;
+  }
   if (text === 'read' || text === 'execute') {
     await tool('colab_list_tools');
     const result = await tool('colab_call_tool', { name: text === 'read' ? 'list_cells' : 'execute_cell', arguments: {} });

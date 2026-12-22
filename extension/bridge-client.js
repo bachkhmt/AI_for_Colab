@@ -1,3 +1,6 @@
+// Lets the bridge recognize this open panel when its socket drops and reconnects.
+const panelId = [...crypto.getRandomValues(new Uint8Array(16))].map(byte => byte.toString(16).padStart(2, '0')).join('');
+
 export class BridgeClient extends EventTarget {
   constructor({ port, token }) { super(); this.port = port; this.token = token; this.pending = new Map(); this.nextId = 1; }
   emit(type, detail) { this.dispatchEvent(new CustomEvent(type, { detail })); }
@@ -29,12 +32,16 @@ export class BridgeClient extends EventTarget {
       socket.addEventListener('open', () => { clearTimeout(timer); resolve(); }, { once: true });
       socket.addEventListener('error', () => { clearTimeout(timer); reject(new Error('Mở Start Codex Sidebar.cmd trên máy bạn rồi thử lại.')); }, { once: true });
     });
-    const capabilities = await this.request('auth', { token: this.token, capabilities: { workDelta: true, chatTabs: true } }, 5000);
+    const capabilities = await this.request('auth', { token: this.token, capabilities: { workDelta: true, chatTabs: true, panelId } }, 5000);
     this.supportsAttachments = capabilities?.attachments === true;
     this.supportsControl = capabilities?.bridgeControl === true;
     this.supportsChatTabs = capabilities?.chatTabs === true;
     this.supportsProjectChats = capabilities?.projectChats === 2;
+    // Older bridges open every project with Codex.
+    this.projectProviders = capabilities?.projectProviders || ['codex'];
+    this.supportsFolderDialog = capabilities?.folderDialog === true;
     this.supportsChatClose = capabilities?.chatClose === true;
+    this.supportsProviderHandoff = capabilities?.providerHandoff === true;
     this.supportsProviders = capabilities?.providers === true;
     // Bridges older than the Claude provider do not send a list.
     this.providers = capabilities?.providerList || ['codex', 'opencode'];

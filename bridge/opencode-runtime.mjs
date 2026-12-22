@@ -63,7 +63,7 @@ export function openCodeConfig(url, token) {
     autoupdate: false, share: 'disabled', snapshot: false, lsp: false, formatter: false,
     permission: permissions,
     agent: { 'colab-sidebar': { description: 'Work only with the bound Colab notebook', mode: 'primary', permission: permissions } },
-    ...(url ? { mcp: { notebook: { type: 'remote', url, headers: { Authorization: `Bearer ${token}` }, oauth: false, timeout: 130_000 } } } : {}),
+    ...(url ? { mcp: { notebook: { type: 'remote', url, headers: { Authorization: `Bearer ${token}` }, oauth: false, timeout: 290_000 } } } : {}),
   };
 }
 
@@ -105,7 +105,7 @@ export class OpenCodeRuntime extends NotebookMcpRuntime {
       update: 'disable', share: 'disabled', snapshots: false, lsp: false, formatter: false, permissions: rules,
       agents: { 'colab-sidebar': { mode: 'primary', system: this.instructions || 'Use only the bound notebook MCP tools.', permissions: rules } },
       ...(mcpUrl ? { mcp: { servers: { notebook: { type: 'remote', url: mcpUrl, headers: { Authorization: `Bearer ${this.token}` }, oauth: false, codemode: false,
-        timeout: { startup: 15_000, catalog: 15_000, execution: 130_000 } } } } } : {}),
+        timeout: { startup: 15_000, catalog: 15_000, execution: 290_000 } } } } } : {}),
     } : openCodeConfig(mcpUrl, this.token);
     if (this.instructions && executable.apiVersion !== 2) config.agent['colab-sidebar'].prompt = this.instructions + '\nUse the notebook MCP tools even if their names are prefixed.';
     if (this.closed) throw new Error('Đã hủy khởi động OpenCode.');
