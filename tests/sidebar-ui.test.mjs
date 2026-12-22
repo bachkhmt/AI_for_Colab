@@ -14,7 +14,7 @@ const messages = count => Array.from({ length: count }, (_, index) => ({
   id: String(index), role: index % 2 ? 'assistant' : 'user', text: 'Message ' + index,
 }));
 
-async function panel(t, history = messages(2), { offline = false, autoStart = true, paused = false, legacyPause = false, nativeError, providers = false, providerList, projectChats = false, chatClose = true, folderDialog = false, projectProviders, providerHandoff = false, microphone } = {}) {
+async function panel(t, history = messages(2), { offline = false, autoStart = true, paused = false, legacyPause = false, nativeError, providers = false, providerList, projectChats = false, chatClose = true, folderDialog = false, projectProviders, providerHandoff = false, handoffProviders, compactChat, microphone } = {}) {
   const page = await browser.newPage({ viewport: { width: 390, height: 820 } });
   page.setDefaultTimeout(3000);
   t.after(() => page.close());
@@ -116,7 +116,7 @@ async function panel(t, history = messages(2), { offline = false, autoStart = tr
         return;
       }
       let result = {
-        auth: { attachments: true, bridgeControl: true, chatTabs: true, projectChats: projectChats ? 2 : false, ...(projectProviders ? { projectProviders } : {}), chatClose, providerHandoff, folderDialog, providers, ...(providerList ? { providerList } : {}), managed: true }, account: { loggedIn: true },
+        auth: { attachments: true, bridgeControl: true, chatTabs: true, projectChats: projectChats ? 2 : false, ...(projectProviders ? { projectProviders } : {}), chatClose, providerHandoff, ...(handoffProviders ? { handoffProviders } : {}), ...(compactChat ? { compactChat } : {}), folderDialog, providers, ...(providerList ? { providerList } : {}), managed: true }, account: { loggedIn: true },
         bind: state, models: [{ model: 'model', displayName: 'Test model' }], connect: {}, send: {},
       }[method];
       if (method === 'status') { const { messages, hasMore, ...status } = state; result = status; }
@@ -1143,6 +1143,38 @@ test('the handoff button transfers chat context in both directions and prepares 
   assert.deepEqual(requests.filter(request => request.method === 'chat/handoff').map(({ params }) => [params.provider, params.notebookKey, params.chatId, params.chatGeneration]),
     [['claude', alpha, 'main', 0], ['codex', alpha, 'handoff-0', 1]]);
   assert.equal(requests.filter(request => request.method === 'send').length, 0);
+});
+
+test('a chat can continue with any other provider the bridge supports', async t => {
+  const all = ['codex', 'claude', 'opencode'], buttons = page => page.locator('#handoff-targets button:visible');
+  const { page: older } = await panel(t, messages(2), { providers: true, providerList: all, providerHandoff: true });
+  assert.deepEqual(await buttons(older).allTextContents(), ['Claude'], 'an older bridge only transfers between Codex and Claude');
+  const { page, handlers, requests } = await panel(t, messages(2), { providers: true, providerList: all, providerHandoff: true, handoffProviders: [...all, 'future'] });
+  handlers.set('chat/handoff', ({ provider }, current) => {
+    const sourceProvider = current.provider || 'codex', chatId = 'handoff-' + current.chatGeneration;
+    Object.assign(current, { provider, chatId, threadId: null, model: null, chatGeneration: current.chatGeneration + 1,
+      chatTabs: [...current.chatTabs, { id: chatId, title: 'Chat ' + (current.chatTabs.length + 1) }], handoff: { sourceProvider, pageCount: 1, incomplete: false } });
+    return { result: current };
+  });
+  assert.deepEqual((await buttons(page).allTextContents()).sort(), ['Claude', 'OpenCode']);
+  await page.setViewportSize({ width: 320, height: 700 });
+  await page.getByRole('button', { name: 'Tiếp tục bằng OpenCode' }).click();
+  await page.getByRole('button', { name: 'Tiếp tục bằng Codex' }).waitFor();
+  assert.deepEqual((await buttons(page).allTextContents()).sort(), ['Claude', 'Codex']);
+  assert.match(await page.locator('#handoff-info').textContent(), /từ Codex.*tới OpenCode/);
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  await mkdir(new URL('../test-results/', import.meta.url), { recursive: true });
+  await page.screenshot({ path: fileURLToPath(new URL('../test-results/handoff-320.png', import.meta.url)) });
+  assert.deepEqual(requests.filter(request => request.method === 'chat/handoff').map(request => request.params.provider), ['opencode']);
+  const { page: compact, handlers: answers, requests: sent } = await panel(t, messages(2), { providers: true, providerList: all, providerHandoff: true, handoffProviders: all, compactChat: true });
+  answers.set('chat/handoff', ({ provider }, current) => ({ result: Object.assign(current, { provider, chatId: 'compact', threadId: null, chatGeneration: 1,
+    chatTabs: [...current.chatTabs, { id: 'compact', title: 'Chat 2' }], handoff: { sourceProvider: provider, pageCount: 1, incomplete: false } }) }));
+  await compact.setViewportSize({ width: 320, height: 700 });
+  await compact.getByRole('button', { name: 'Tiếp tục trong chat gọn' }).click();
+  await compact.waitForFunction(() => /Chat gọn từ chat trước.*tới Codex/.test(document.querySelector('#handoff-info').textContent));
+  assert.equal(sent.find(request => request.method === 'chat/handoff').params.provider, 'codex');
+  assert.equal(await compact.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  await compact.screenshot({ path: fileURLToPath(new URL('../test-results/compact-320.png', import.meta.url)) });
 });
 
 const speak = (page, ...chunks) => page.evaluate(words => window.recognitions.at(-1).say(...words), chunks);

@@ -24,7 +24,8 @@
   </header>
   <nav id="chat-tabs" class="chat-tabs" role="tablist" aria-label="Các chat của notebook" hidden></nav>
   <section id="handoff-panel" class="handoff-panel" aria-label="Chuyển tiếp chat" hidden>
-    <button id="handoff-chat" type="button" class="secondary" title="Chép lịch sử và tiến độ sang tab riêng, sau đó gửi tin nhắn để tiếp tục">Tiếp tục bằng Codex</button>
+    <span id="handoff-label" title="Chép lịch sử và tiến độ sang tab riêng, sau đó gửi tin nhắn để tiếp tục">Tiếp tục bằng</span>
+    <div id="handoff-targets" class="handoff-targets" role="group" aria-labelledby="handoff-label"></div>
     <p id="handoff-info" role="status" hidden></p>
   </section>
   <p id="project-scope" class="project-scope" hidden><span>Dự án</span><code id="project-current"></code></p>

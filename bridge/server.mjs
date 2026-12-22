@@ -85,7 +85,7 @@ wss.on('connection', (ws, request) => {
         clearTimeout(timer); client.authenticated = true; client.workDelta = params.capabilities?.workDelta === true;
         client.chatTabs = params.capabilities?.chatTabs === true;
         client.panelId = /^[\w-]{16,64}$/.test(params.capabilities?.panelId) ? params.capabilities.panelId : null;
-        send(ws, { id, result: { version: '0.1.0', attachments: true, workDelta: true, chatTabs: true, projectChats: 2, projectProviders: PROJECT_PROVIDERS, folderDialog: folderDialogSupported(), chatClose: true, providerHandoff: true, providers: true, providerList: Object.keys(PROVIDERS), bridgeControl: true, managed } }); return;
+        send(ws, { id, result: { version: '0.1.0', attachments: true, workDelta: true, chatTabs: true, projectChats: 2, projectProviders: PROJECT_PROVIDERS, folderDialog: folderDialogSupported(), chatClose: true, providerHandoff: true, handoffProviders: Object.keys(PROVIDERS), compactChat: true, providers: true, providerList: Object.keys(PROVIDERS), bridgeControl: true, managed } }); return;
       }
       let result;
       if (method === 'bridge/status') {

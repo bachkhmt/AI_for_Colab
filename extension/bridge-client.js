@@ -41,7 +41,9 @@ export class BridgeClient extends EventTarget {
     this.projectProviders = capabilities?.projectProviders || ['codex'];
     this.supportsFolderDialog = capabilities?.folderDialog === true;
     this.supportsChatClose = capabilities?.chatClose === true;
-    this.supportsProviderHandoff = capabilities?.providerHandoff === true;
+    // An older bridge only transfers between these two.
+    this.supportsCompactChat = capabilities?.compactChat === true;
+    this.handoffProviders = capabilities?.handoffProviders ?? (capabilities?.providerHandoff === true ? ['codex', 'claude'] : []);
     this.supportsProviders = capabilities?.providers === true;
     // Bridges older than the Claude provider do not send a list.
     this.providers = capabilities?.providerList || ['codex', 'opencode'];

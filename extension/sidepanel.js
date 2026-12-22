@@ -60,7 +60,11 @@ const providers = {
 };
 const projectSources = { codex: { name: 'Codex', source: 'Codex app/CLI' }, claude: { name: 'Claude', source: 'Claude Code' } };
 function providerName() { return (providers[provider()] || providers.codex).name; }
-function handoffTarget() { return provider() === 'claude' ? 'codex' : provider() === 'codex' ? 'claude' : null; }
+// Any provider can continue any other's chat, through the history the bridge keeps for both.
+function handoffTargets() {
+  const supported = client?.handoffProviders || [];
+  return supported.includes(provider()) ? supported.filter(name => (name !== provider() || client.supportsCompactChat) && providers[name] && client.providers.includes(name)) : [];
+}
 function draftKey(key = notebook?.key, chatId = session?.chatId || 'main') { return key + '\n' + chatId; }
 function chatScope() { return { chatId: session?.chatId, chatGeneration: session?.chatGeneration }; }
 function requestChat(method, params = {}, timeout) { return client.request(method, { ...params, ...chatScope() }, timeout); }
@@ -366,15 +370,22 @@ function updateControls() {
     onSelect: id => { if (id !== session?.chatId) changeChat('chat/select', id); },
     onClose: client?.supportsChatClose ? closeChat : undefined,
   });
-  const target = handoffTarget();
-  const showHandoff = Boolean(client?.supportsProviderHandoff && target && client.providers.includes(target) && session && !blankActive);
-  $('handoff-panel').hidden = !showHandoff;
-  $('handoff-chat').disabled = !ready || sending || connecting || session?.busy || session?.pendingTools;
-  if (target) $('handoff-chat').textContent = 'Tiếp tục bằng ' + providers[target].name;
+  const targets = session && !blankActive ? handoffTargets() : [];
+  $('handoff-panel').hidden = !targets.length;
+  for (const button of $('handoff-targets').children) {
+    const target = button.dataset.handoff, compact = target === provider();
+    button.hidden = !targets.includes(target);
+    button.textContent = compact ? 'Chat gọn' : providers[target].name;
+    button.setAttribute('aria-label', compact ? 'Tiếp tục trong chat gọn' : 'Tiếp tục bằng ' + providers[target].name);
+    button.title = compact ? 'Mở chat mới chỉ mang theo bản tóm gọn. Dùng trước khi đổi model để đỡ tốn token' : '';
+    button.style.order = compact ? 1 : 0;
+    button.disabled = !ready || sending || connecting || session?.busy || session?.pendingTools;
+  }
   $('handoff-info').hidden = !session?.handoff;
   if (session?.handoff) {
-    $('handoff-info').textContent = 'Đã chép lịch sử từ ' + providers[session.handoff.sourceProvider].name +
-      '. Ngữ cảnh sẽ được gửi tới ' + providerName() + ' khi bạn gửi tin nhắn.' +
+    $('handoff-info').textContent = (session.handoff.sourceProvider === provider() ? 'Chat gọn từ chat trước'
+      : 'Đã chép lịch sử từ ' + (providers[session.handoff.sourceProvider]?.name || session.handoff.sourceProvider)) +
+      '. Bản tóm gọn sẽ được gửi tới ' + providerName() + ' khi bạn gửi tin nhắn.' +
       (session.handoff.incomplete ? ' Một phần lịch sử cũ có thể thiếu.' : '');
   }
   $('attach').disabled = sending;
@@ -928,10 +939,9 @@ async function changeChat(method, targetChatId, params = {}) {
   }
 }
 $('new-chat').addEventListener('click', () => changeChat('chat/new'));
-$('handoff-chat').addEventListener('click', async () => {
-  if ($('handoff-chat').disabled) return;
+async function handoffChat(target) {
   endVoice();
-  const target = handoffTarget(), notebookKey = notebook?.key;
+  const notebookKey = notebook?.key;
   const text = $('prompt').value, files = [...attachments];
   $('error').hidden = true;
   const next = await changeChat('chat/handoff', undefined, { provider: target, notebookKey });
@@ -943,7 +953,14 @@ $('handoff-chat').addEventListener('click', async () => {
   }
   activity('Đã chuẩn bị ngữ cảnh · Gửi tin nhắn để tiếp tục');
   $('prompt').focus(); updateControls();
-});
+}
+for (const [target, { name }] of Object.entries(providers)) {
+  const button = document.createElement('button');
+  Object.assign(button, { type: 'button', className: 'secondary', textContent: name, hidden: true });
+  button.dataset.handoff = target;
+  button.addEventListener('click', () => handoffChat(target));
+  $('handoff-targets').append(button);
+}
 async function closeChat(id) {
   const tab = session?.chatTabs.find(item => item.id === id);
   if (!tab) return;

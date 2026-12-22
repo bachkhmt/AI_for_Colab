@@ -26,14 +26,15 @@ export function createOpenCodeV2Client({ baseUrl, directory, headers }, runtime)
     } },
     session: {
       create: (params, options = {}) => request('/session', { ...options, method: 'POST', body: {
-        title: params.title, agent: 'colab-sidebar', location: { directory }, permissions: [
-          { action: '*', resource: '*', effect: 'deny' },
-          { action: 'notebook_colab_list_tools', resource: '*', effect: 'allow' },
-          { action: 'notebook_colab_call_tool', resource: '*', effect: 'allow' },
-        ],
+        title: params.title, agent: 'colab-sidebar', location: { directory },
+        permissions: params.permission.map(rule => ({ action: rule.permission, resource: rule.pattern, effect: rule.action })),
       } }),
       get: ({ sessionID }, options = {}) => request('/session/' + encodeURIComponent(sessionID), options),
       delete: ({ sessionID }, options = {}) => request('/session/' + encodeURIComponent(sessionID), { ...options, method: 'DELETE' }),
+      messages: ({ sessionID, limit, cursor }, options = {}) => request(`/session/${encodeURIComponent(sessionID)}/message?` +
+        new URLSearchParams({ limit, ...(cursor ? { cursor } : { order: 'desc' }) }), options),
+      // Stored as its own entry before the first prompt; the model is not asked.
+      addContext: ({ sessionID, id, text }, options = {}) => request(`/session/${encodeURIComponent(sessionID)}/synthetic`, { ...options, method: 'POST', body: { id, text, resume: false } }),
       abort: ({ sessionID }, options = {}) => request(`/session/${encodeURIComponent(sessionID)}/interrupt`, { ...options, method: 'POST' }),
       async prompt(params, { signal } = {}) {
         const turn = runtime.turn;

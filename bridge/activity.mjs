@@ -3,6 +3,7 @@ const MAX_ENTRIES = 100;
 export function describeTool(tool, argumentsValue) {
   let args = argumentsValue;
   try { if (typeof args === 'string') args = JSON.parse(args); } catch { args = null; }
+  if (tool === 'handoff_search') return { kind: 'search', label: 'Tìm trong lịch sử chuyển tiếp', detail: String(args?.query || '').slice(0, 240) };
   if (tool === 'handoff_read') return { kind: 'context', label: 'Đọc lịch sử chuyển tiếp', detail: 'Trang ' + String(args?.page || '') };
   if (tool === 'project_list_files' || tool === 'project_read_file') {
     return { kind: 'file', label: tool === 'project_list_files' ? 'Liệt kê file dự án' : 'Đọc file dự án', detail: String(args?.path || '').slice(0, 240) };

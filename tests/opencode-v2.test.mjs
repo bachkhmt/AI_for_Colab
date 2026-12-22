@@ -54,7 +54,8 @@ test('OpenCode v2 prompt admits one message, preserves files and handles complet
     if (url.pathname.endsWith('/prompt')) { runtime.turn.completeV2(); return { data: { id: 'accepted' } }; }
   });
   const client = createOpenCodeV2Client(options, runtime);
-  await client.session.create({ title: 'Notebook' });
+  await client.session.create({ title: 'Notebook', permission: [{ permission: '*', pattern: '*', action: 'deny' },
+    ...['notebook_colab_list_tools', 'notebook_colab_call_tool'].map(permission => ({ permission, pattern: '*', action: 'allow' }))] });
   await client.session.prompt({ sessionID: 'session', model: { providerID: 'ready', modelID: 'family/model' }, variant: 'high',
     parts: [{ type: 'text', text: 'Đọc notebook' }, { type: 'file', url: 'data:image/png;base64,YQ==' }] }, { signal: new AbortController().signal });
   assert.equal(requests.filter(request => request.url.pathname.endsWith('/prompt')).length, 1);

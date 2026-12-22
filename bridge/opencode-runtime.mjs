@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { mkdir, access, readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { createOpencodeClient } from '@opencode-ai/sdk/v2';
 import { dynamicTools } from './policy.mjs';
@@ -9,7 +9,25 @@ import { createOpenCodeV2Client } from './opencode-v2-client.mjs';
 import { resolveMacExecutable, macosEnvironment } from './executables.mjs';
 import { NotebookMcpRuntime, errorText } from './notebook-mcp.mjs';
 
-const permissions = { '*': 'deny', notebook_colab_list_tools: 'allow', notebook_colab_call_tool: 'allow' };
+const toolName = tool => 'notebook_' + tool.name;
+const textOf = content => (content || []).filter(item => item.type === 'text').map(item => item.text).join('\n');
+
+// Both API versions become { role, parts } or { role: 'outcome' }. Reasoning and text added by
+// OpenCode or this bridge are left out.
+function v2Message(message) {
+  if (message.type === 'idle') return message.outcome === 'succeeded' ? [] : [{ role: 'outcome', status: message.outcome, error: message.error && errorText(message.error) }];
+  if (message.type === 'user') return [{ role: 'user', parts: [{ type: 'text', text: message.text || '' }, ...(message.files || []).map(() => ({ type: 'file' }))] }];
+  if (message.type !== 'assistant') return [];
+  return [{ role: 'assistant', error: message.error && errorText(message.error), parts: (message.content || []).flatMap(part => part.type === 'text' ? [{ type: 'text', text: part.text }]
+    : part.type === 'tool' ? [{ type: 'tool', name: part.name, arguments: part.state?.input, status: part.state?.status,
+      result: textOf(part.state?.content) || (part.state?.error ? errorText(part.state.error) : '') }] : []) }];
+}
+function v1Message({ info, parts = [] }) {
+  if (!['user', 'assistant'].includes(info?.role)) return [];
+  return [{ role: info.role, error: info.error && errorText(info.error), parts: parts.flatMap(part => part.type === 'text' ? (part.synthetic || part.ignored ? [] : [{ type: 'text', text: part.text || '' }])
+    : part.type === 'file' ? [{ type: 'file' }]
+      : part.type === 'tool' ? [{ type: 'tool', name: part.tool, arguments: part.state?.input, status: part.state?.status, result: part.state?.output || part.state?.error || '' }] : []) }];
+}
 
 // Resolve npm installations without invoking a shell (.cmd on Windows).
 export async function openCodeCommand({ platform = process.platform, env = process.env, home, resolvePackage = name => createRequire(import.meta.url).resolve(name) } = {}) {
@@ -58,7 +76,8 @@ export async function openCodeCommand({ platform = process.platform, env = proce
   } catch { return { command: 'opencode', args: [] }; }
 }
 
-export function openCodeConfig(url, token) {
+export function openCodeConfig(url, token, tools = dynamicTools()) {
+  const permissions = { '*': 'deny', ...Object.fromEntries(tools.map(tool => [toolName(tool), 'allow'])) };
   return {
     autoupdate: false, share: 'disabled', snapshot: false, lsp: false, formatter: false,
     permission: permissions,
@@ -81,8 +100,8 @@ export function openCodeParts(input) {
 // belong to that chat, so concurrent notebooks cannot share a tool connection.
 // The adapter normalizes events at the boundary; the notebook policy stays in SidebarService.
 export class OpenCodeRuntime extends NotebookMcpRuntime {
-  constructor(cwd, { catalog = false, command = openCodeCommand, clientFactory = createOpencodeClient, startupTimeoutMs = 45_000, instructions } = {}) {
-    super(); Object.assign(this, { cwd, catalog, command, clientFactory, startupTimeoutMs, instructions });
+  constructor(cwd, { catalog = false, command = openCodeCommand, clientFactory = createOpencodeClient, startupTimeoutMs = 45_000, instructions, tools } = {}) {
+    super(); Object.assign(this, { cwd, catalog, command, clientFactory, startupTimeoutMs, instructions, ...(tools ? { tools } : {}) });
   }
 
   async start() {
@@ -100,13 +119,13 @@ export class OpenCodeRuntime extends NotebookMcpRuntime {
     this.token = randomUUID();
     const mcpUrl = this.catalog ? null : await this.listenMcp();
     const executable = await this.command();
-    const rules = [{ action: '*', resource: '*', effect: 'deny' }, ...dynamicTools().map(tool => ({ action: 'notebook_' + tool.name, resource: '*', effect: 'allow' }))];
+    const rules = [{ action: '*', resource: '*', effect: 'deny' }, ...this.tools.map(tool => ({ action: toolName(tool), resource: '*', effect: 'allow' }))];
     const config = executable.apiVersion === 2 ? {
       update: 'disable', share: 'disabled', snapshots: false, lsp: false, formatter: false, permissions: rules,
       agents: { 'colab-sidebar': { mode: 'primary', system: this.instructions || 'Use only the bound notebook MCP tools.', permissions: rules } },
       ...(mcpUrl ? { mcp: { servers: { notebook: { type: 'remote', url: mcpUrl, headers: { Authorization: `Bearer ${this.token}` }, oauth: false, codemode: false,
         timeout: { startup: 15_000, catalog: 15_000, execution: 290_000 } } } } } : {}),
-    } : openCodeConfig(mcpUrl, this.token);
+    } : openCodeConfig(mcpUrl, this.token, this.tools);
     if (this.instructions && executable.apiVersion !== 2) config.agent['colab-sidebar'].prompt = this.instructions + '\nUse the notebook MCP tools even if their names are prefixed.';
     if (this.closed) throw new Error('Đã hủy khởi động OpenCode.');
     const env = { ...process.env, OPENCODE_CONFIG_CONTENT: JSON.stringify(config), OPENCODE_SERVER_PASSWORD: this.token,
@@ -161,12 +180,28 @@ export class OpenCodeRuntime extends NotebookMcpRuntime {
       const { data } = method === 'thread/start'
         ? await client.session.create({ title: 'Colab sidebar', permission: [
           { permission: '*', pattern: '*', action: 'deny' },
-          { permission: 'notebook_colab_list_tools', pattern: '*', action: 'allow' },
-          { permission: 'notebook_colab_call_tool', pattern: '*', action: 'allow' },
+          ...this.tools.map(tool => ({ permission: toolName(tool), pattern: '*', action: 'allow' })),
         ] }, { signal: AbortSignal.timeout(30_000) })
         : await client.session.get({ sessionID: params.threadId }, { signal: AbortSignal.timeout(30_000) });
+      // A session is only kept once it holds the text, so a resumed one never needs it again.
+      if (params.importedContext && method === 'thread/start') {
+        try { await this.addContext(data.id, params); }
+        catch (error) {
+          await client.session.delete({ sessionID: data.id }, { signal: AbortSignal.timeout(5000) }).catch(() => {});
+          throw new Error(`Chưa nạp được ngữ cảnh vào chat OpenCode. ${errorText(error)}`);
+        }
+      }
       this.threadId = data.id; this.instructions = params.developerInstructions;
       return { thread: { id: data.id }, model: params.model };
+    }
+    if (method === 'thread/history') {
+      const options = { signal: AbortSignal.timeout(20_000) }, sessionID = params.threadId;
+      if (this.apiVersion === 2) {
+        const { data, cursor } = await client.session.messages({ sessionID, limit: 100, cursor: params.cursor }, options);
+        return { messages: data.flatMap(v2Message), cursor: data.length ? cursor?.next : null };
+      }
+      const { data } = await client.session.messages({ sessionID }, options);
+      return { messages: data.toReversed().flatMap(v1Message), cursor: null };
     }
     if (method === 'turn/start') {
       if (this.turn) throw new Error('OpenCode đang trả lời.');
@@ -186,6 +221,19 @@ export class OpenCodeRuntime extends NotebookMcpRuntime {
       return {};
     }
     throw new Error(`Unsupported OpenCode method: ${method}`);
+  }
+
+  // Adds text from another chat before the user's first message, without asking the model.
+  async addContext(sessionID, { importedContext: text, model }) {
+    const { session } = this.client, options = () => ({ signal: AbortSignal.timeout(30_000) });
+    if (this.apiVersion === 2) {
+      await session.addContext({ sessionID, id: 'msg_' + createHash('sha256').update(sessionID).digest('hex').slice(0, 26), text }, options());
+      return;
+    }
+    const slash = model?.indexOf('/') ?? -1;
+    await session.prompt({ sessionID, noReply: true, agent: 'colab-sidebar', parts: [{ type: 'text', text, synthetic: true }],
+      ...(slash > 0 ? { model: { providerID: model.slice(0, slash), modelID: model.slice(slash + 1) } } : {}) }, options());
+    if (!(await session.messages({ sessionID, limit: 1 }, options())).data?.length) throw new Error('Bản OpenCode này chưa hỗ trợ nhận ngữ cảnh. Cập nhật OpenCode rồi thử lại.');
   }
 
   async runTurn(turn, params, parts) {

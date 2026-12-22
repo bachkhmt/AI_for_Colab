@@ -223,15 +223,17 @@ svg {
 .project-panel { display: grid; gap: 8px; min-width: 0; }
 .handoff-panel {
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   flex-wrap: wrap;
   gap: 6px 10px;
   padding: 7px var(--gutter);
   border-bottom: 1px solid var(--border);
   background: var(--surface);
 }
+.handoff-panel > span { font-size: 13px; color: var(--muted); }
+.handoff-targets { display: flex; flex-wrap: wrap; gap: 6px; }
 .handoff-panel button { flex: none; color: var(--accent); }
-.handoff-panel p { margin: 0; flex: 1 1 130px; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.handoff-panel p { margin: 0; flex: 1 1 100%; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
 .project-panel {
   flex: none;
   max-height: 38vh;
