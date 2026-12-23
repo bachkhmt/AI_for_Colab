@@ -664,6 +664,24 @@ test('Markdown tables render aligned columns and keep fenced or malformed tables
   assert.equal(await page.locator('.code-block code').textContent(), '| Dạng thô |\n| --- |');
 });
 
+test('Markdown links, headings and bold around code render as formatted text', async t => {
+  const text = [
+    '## Thực nghiệm tiếp theo',
+    'Chạy **hai lượt với `λ=1`, mỗi lượt 20 epoch**. [Kế hoạch](/Users/me/docs/PLAN.md:111)',
+    '[Tài liệu](https://example.com/a_(b)) và [xấu](javascript:alert(1)), `[mã](/tmp/x.md)`, arr[i](x), 2 ** 3 ** 4',
+  ].join('\n');
+  const { page } = await panel(t, [{ id: 'assistant', role: 'assistant', text }]);
+  const body = page.locator('.message-body');
+  assert.equal(await body.locator('h3').textContent(), 'Thực nghiệm tiếp theo');
+  assert.equal(await body.locator('strong').textContent(), 'hai lượt với λ=1, mỗi lượt 20 epoch');
+  assert.equal(await body.locator('strong code').textContent(), 'λ=1');
+  assert.equal(await body.locator('.file-ref').textContent(), 'Kế hoạch (line 111)');
+  assert.equal(await body.locator('.file-ref').getAttribute('title'), '/Users/me/docs/PLAN.md:111');
+  assert.equal(await body.locator('a').count(), 1);
+  assert.equal(await body.locator('a').getAttribute('href'), 'https://example.com/a_(b)');
+  assert.match(await body.locator('p').last().textContent(), /\[xấu\]\(javascript:alert\(1\)\), \[mã\]\(\/tmp\/x\.md\), arr\[i\]\(x\), 2 \*\* 3 \*\* 4/);
+});
+
 test('wide Markdown tables scroll inside the sidebar and retain rows while streaming', async t => {
   const { page, emit } = await panel(t, []);
   await page.setViewportSize({ width: 320, height: 820 });

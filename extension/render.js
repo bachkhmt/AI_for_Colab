@@ -1,14 +1,48 @@
 // Render Markdown as DOM nodes and highlight only the literal text of code blocks.
+// Code spans, links and bold. Whichever starts first wins, so code keeps its Markdown literal.
+const inlinePattern = /(`[^`\n]+`)|\[((?:[^[\]\n]|\[[^[\]\n]*\])+)\]\((<[^<>\n]+>|(?:[^()\n]|\([^()\n]*\))+)\)|\*\*(?=[^\s])((?:`[^`\n]+`|`(?![^`\n]*`)|[^`\n])+?)(?<=[^\s])\*\*/g;
+const webPattern = /^https?:\/\/\S+$/i;
+const localPathPattern = /^(?:file:\/\/|[a-z]:[\\/]|\/|~\/|\.{1,2}\/)|^[^:\n]+\.[a-z0-9]{1,8}(?::\d+(?::\d+)?|#L\d+(?:-L?\d+)?)?$/i;
+
 function inline(parent, text) {
-  const pattern = /(`[^`\n]+`|\*\*[^*\n]+\*\*)/g;
   let cursor = 0;
-  for (const match of text.matchAll(pattern)) {
-    parent.append(document.createTextNode(text.slice(cursor, match.index)));
-    const node = document.createElement(match[0].startsWith('`') ? 'code' : 'strong');
-    node.textContent = match[0].startsWith('`') ? match[0].slice(1, -1) : match[0].slice(2, -2);
-    parent.append(node); cursor = match.index + match[0].length;
+  for (const match of text.matchAll(inlinePattern)) {
+    const [source, code, label, destination, bold] = match;
+    let node;
+    if (code) {
+      node = document.createElement('code');
+      node.textContent = code.slice(1, -1);
+    } else if (bold) {
+      node = document.createElement('strong');
+      inline(node, bold);
+    } else {
+      node = linkNode(label, destination.replace(/^<|>$/g, '').trim());
+      if (!node) continue; // Not a link target we understand: leave the text as written.
+    }
+    parent.append(document.createTextNode(text.slice(cursor, match.index)), node);
+    cursor = match.index + source.length;
   }
   parent.append(document.createTextNode(text.slice(cursor)));
+}
+
+function linkNode(label, destination) {
+  if (webPattern.test(destination)) {
+    const link = document.createElement('a');
+    link.href = destination;
+    link.target = '_blank';
+    link.rel = 'noopener noreferrer';
+    inline(link, label);
+    return link;
+  }
+  if (!localPathPattern.test(destination)) return null;
+  // The side panel cannot open files on disk, so show the name and keep the path in the tooltip.
+  const file = document.createElement('span');
+  file.className = 'file-ref';
+  file.title = destination;
+  inline(file, label);
+  const line = destination.match(/(?::|#L)(\d+)(?::\d+|-L?\d+)?$/)?.[1];
+  if (line && !label.includes(line)) file.append(` (line ${line})`);
+  return file;
 }
 
 const renders = new WeakMap();
@@ -93,8 +127,12 @@ export function renderMarkdown(target, text, { streaming = false } = {}) {
   if (previous?.text === text && previous.streaming === streaming) return;
   const blocks = [];
   const addProse = value => {
-    for (const paragraph of value.split(/\n\s*\n/)) {
-      if (paragraph.trim()) blocks.push({ type: 'text', text: paragraph.trim().replace(/^#{1,6}\s+/gm, '') });
+    // The capture puts heading lines at odd positions, between the runs of ordinary text.
+    for (const [position, part] of value.split(/^ {0,3}(#{1,6}[ \t]+[^\n]*)$/m).entries()) {
+      if (position % 2) blocks.push({ type: 'heading', text: part.trimEnd() });
+      else for (const paragraph of part.split(/\n\s*\n/)) {
+        if (paragraph.trim()) blocks.push({ type: 'text', text: paragraph.trim() });
+      }
     }
   };
   const lines = text.split(/\r?\n/);
@@ -136,6 +174,10 @@ export function renderMarkdown(target, text, { streaming = false } = {}) {
       block.node = fragment.firstChild;
     } else if (block.type === 'table') {
       block.node = renderTable(block, old);
+    } else if (block.type === 'heading') {
+      const [, marks, title] = block.text.match(/^(#+)[ \t]+(.*?)(?:[ \t]+#+)?$/);
+      block.node = document.createElement('h' + Math.min(marks.length + 1, 6));
+      inline(block.node, title);
     } else {
       block.node = document.createElement('p');
       inline(block.node, block.text);
