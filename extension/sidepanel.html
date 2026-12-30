@@ -146,6 +146,7 @@
           <button id="attach" type="button" class="icon-button" aria-label="Đính kèm file" title="Đính kèm file · Tối đa 5 file, tổng 10 MB"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
           <button id="voice" type="button" class="icon-button voice-button" aria-label="Nhập bằng giọng nói" aria-pressed="false" title="Đọc tin nhắn bằng tiếng Việt · Chrome gửi âm thanh tới Google để đổi thành chữ"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a3 3 0 0 0-3 3v6a3 3 0 0 0 6 0V6a3 3 0 0 0-3-3M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3m-3 0h6"/></svg></button>
           <button id="model-toggle" class="model-toggle" type="button" aria-controls="model-settings" aria-expanded="false">
+            <span id="model-provider-icon" class="provider-icon" aria-hidden="true"></span>
             <span id="model-name">Model mặc định</span><span id="effort-name" hidden></span>
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m7 10 5 5 5-5"/></svg>
           </button>
@@ -153,10 +154,10 @@
             <div class="provider-field">
               <span id="provider-label">Nhà cung cấp</span>
               <div class="provider-picker" role="group" aria-labelledby="provider-label">
-                <button type="button" data-provider="codex" aria-pressed="true">Codex</button>
-                <button type="button" data-provider="opencode" aria-pressed="false">OpenCode</button>
-                <button type="button" data-provider="claude" aria-pressed="false">Claude</button>
-                <button type="button" data-provider="antigravity" aria-pressed="false">Antigravity</button>
+                <button type="button" data-provider="codex" aria-pressed="true"><span class="provider-icon" aria-hidden="true"></span><span>Codex</span></button>
+                <button type="button" data-provider="opencode" aria-pressed="false"><span class="provider-icon" aria-hidden="true"></span><span>OpenCode</span></button>
+                <button type="button" data-provider="claude" aria-pressed="false"><span class="provider-icon" aria-hidden="true"></span><span>Claude</span></button>
+                <button type="button" data-provider="antigravity" aria-pressed="false"><span class="provider-icon" aria-hidden="true"></span><span>Antigravity</span></button>
               </div>
               <p id="provider-help">Chuyển nhà cung cấp sẽ mở tab riêng nếu chat đã có nội dung.</p>
               <div class="provider-model-status"><span id="provider-status" role="status"></span><button id="reload-models" type="button">Tải lại model</button></div>
@@ -181,12 +182,16 @@
       <div class="unified-footer">
         <div class="footer-status">
           <span id="bridge-status" class="badge"><i aria-hidden="true"></i>Đang nối</span>
-          <span class="footer-sep" aria-hidden="true">·</span>
-          <span id="account-status">Codex local</span>
           <span class="footer-sep activity-sep" aria-hidden="true">·</span>
           <div id="activity" class="activity" role="status"><span class="activity-dot" aria-hidden="true"></span><span id="activity-text">Sẵn sàng</span></div>
         </div>
-        <label class="execution-control" title="Cho phép trợ lý chạy cell theo yêu cầu của bạn"><input id="allow-execution" type="checkbox" role="switch"><span class="toggle-track" aria-hidden="true"></span><span>Cho phép chạy cell</span></label>
+        <div class="footer-right">
+          <button id="provider-badge" type="button" class="provider-chip" title="Đổi nhà cung cấp hoặc model">
+            <span id="provider-status-icon" class="provider-icon" aria-hidden="true"></span>
+            <span id="account-status">Codex local</span>
+          </button>
+          <label class="execution-control" title="Cho phép trợ lý chạy cell theo yêu cầu của bạn"><input id="allow-execution" type="checkbox" role="switch"><span class="toggle-track" aria-hidden="true"></span><span>Cho phép chạy cell</span></label>
+        </div>
       </div>
     </footer>
   </div>

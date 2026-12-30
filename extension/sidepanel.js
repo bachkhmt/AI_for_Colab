@@ -7,6 +7,7 @@ import { renderWorkLog, workDuration } from './work-log.js';
 import { applyWorkDelta } from './work-delta.js';
 import { BridgeLauncher } from './bridge-launcher.js';
 import { VoiceInput } from './voice-input.js';
+import { providerIconMarkup } from './provider-icons.js';
 
 const $ = id => document.getElementById(id);
 const panelTabId = Number(new URLSearchParams(location.search).get('tabId') ?? -1);
@@ -175,6 +176,7 @@ function renderEffort() {
   const current = effortOptions[Number(slider.value)];
   const label = current?.label || '';
   const modelName = $('model').selectedOptions[0].textContent;
+  $('model-provider-icon').innerHTML = providerIconMarkup(provider());
   $('model-name').textContent = provider() === 'codex' ? modelName : providerName() + ' · ' + modelName;
   $('effort-name').textContent = label;
   $('effort-name').hidden = !current;
@@ -372,6 +374,7 @@ function updateControls() {
     onSelect: id => { if (id !== session?.chatId) changeChat('chat/select', id); },
     onClose: client?.supportsChatClose ? closeChat : undefined,
   });
+  $('provider-status-icon').innerHTML = providerIconMarkup(provider());
   const targets = session && !blankActive ? handoffTargets() : [];
   $('handoff-toggle').hidden = !targets.length;
   $('handoff-toggle').disabled = !ready || sending || connecting || session?.busy || session?.pendingTools;
@@ -379,7 +382,8 @@ function updateControls() {
   for (const button of $('handoff-targets').children) {
     const target = button.dataset.handoff, compact = target === provider();
     button.hidden = !targets.includes(target);
-    button.textContent = compact ? 'Chat gọn' : providers[target].name;
+    button.querySelector('.provider-icon').innerHTML = providerIconMarkup(compact ? 'compact' : target);
+    button.querySelector('.handoff-btn-label').textContent = compact ? 'Chat gọn' : providers[target].name;
     button.setAttribute('aria-label', compact ? 'Tiếp tục trong chat gọn' : 'Tiếp tục bằng ' + providers[target].name);
     button.title = compact ? 'Mở chat mới chỉ mang theo bản tóm gọn. Dùng trước khi đổi model để đỡ tốn token' : '';
     button.style.order = compact ? 1 : 0;
@@ -852,19 +856,23 @@ document.addEventListener('keydown', event => {
 // The microphone never stays on behind a hidden sidebar.
 document.addEventListener('visibilitychange', () => { if (document.hidden) endVoice(); });
 window.addEventListener('pagehide', endVoice);
-for (const button of document.querySelectorAll('[data-provider]')) button.addEventListener('click', async () => {
-  const selected = button.dataset.provider;
-  if (selected === provider() || changingChat) return;
-  changingChat = true; updateControls(); $('error').hidden = true;
-  const connection = client, key = notebook?.key;
-  try {
-    const next = await requestChat('provider/select', { provider: selected });
-    if (client !== connection || notebook?.key !== key) return;
-    renderSession(next);
-    loadProviderMetadata(connection);
-  } catch (err) { error(err.message); }
-  finally { changingChat = false; updateControls(); }
-});
+for (const button of document.querySelectorAll('[data-provider]')) {
+  const iconSlot = button.querySelector('.provider-icon');
+  if (iconSlot) iconSlot.innerHTML = providerIconMarkup(button.dataset.provider);
+  button.addEventListener('click', async () => {
+    const selected = button.dataset.provider;
+    if (selected === provider() || changingChat) return;
+    changingChat = true; updateControls(); $('error').hidden = true;
+    const connection = client, key = notebook?.key;
+    try {
+      const next = await requestChat('provider/select', { provider: selected });
+      if (client !== connection || notebook?.key !== key) return;
+      renderSession(next);
+      loadProviderMetadata(connection);
+    } catch (err) { error(err.message); }
+    finally { changingChat = false; updateControls(); }
+  });
+}
 $('reload-models').addEventListener('click', () => { $('error').hidden = true; loadProviderMetadata(client, { force: true }); });
 $('model').addEventListener('change', event => {
   const picker = event.currentTarget;
@@ -892,9 +900,10 @@ function setModelSettingsOpen(open) {
   $('model-toggle').setAttribute('aria-expanded', String(open));
 }
 $('model-toggle').addEventListener('click', () => setModelSettingsOpen($('model-settings').hidden));
+$('provider-badge').addEventListener('click', () => setModelSettingsOpen($('model-settings').hidden));
 function dismissModelSettings(event) {
   if (!$('model-settings').hidden && !$('model-settings').contains(event.target) &&
-      !$('model-toggle').contains(event.target)) setModelSettingsOpen(false);
+      !$('model-toggle').contains(event.target) && !$('provider-badge').contains(event.target)) setModelSettingsOpen(false);
 }
 document.addEventListener('pointerdown', dismissModelSettings);
 document.addEventListener('focusin', dismissModelSettings);
@@ -988,8 +997,16 @@ async function handoffChat(target) {
 }
 for (const [target, { name }] of Object.entries(providers)) {
   const button = document.createElement('button');
-  Object.assign(button, { type: 'button', className: 'secondary', textContent: name, hidden: true });
+  Object.assign(button, { type: 'button', className: 'secondary handoff-option', hidden: true });
   button.dataset.handoff = target;
+  const icon = document.createElement('span');
+  icon.className = 'provider-icon';
+  icon.setAttribute('aria-hidden', 'true');
+  icon.innerHTML = providerIconMarkup(target);
+  const label = document.createElement('span');
+  label.className = 'handoff-btn-label';
+  label.textContent = name;
+  button.append(icon, label);
   button.addEventListener('click', () => handoffChat(target));
   $('handoff-targets').append(button);
 }

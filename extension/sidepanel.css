@@ -496,7 +496,11 @@ svg {
 }
 .handoff-panel button {
   flex: 1 1 auto;
-  min-width: 82px;
+  min-width: 96px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
   color: var(--ink);
   border-color: var(--border);
   background: var(--surface);
@@ -507,6 +511,23 @@ svg {
   border-color: var(--accent-border);
   color: var(--accent);
 }
+
+/* Provider Brand Icons (Codex / OpenCode / Claude / Antigravity / Compact) */
+.provider-icon {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  display: inline-grid;
+  place-items: center;
+  color: var(--ink);
+}
+.provider-icon svg {
+  width: 15px;
+  height: 15px;
+  stroke: none;
+}
+.provider-icon .brand-codex { color: var(--ink); }
+.provider-icon .brand-compact { color: var(--accent); }
 
 .settings {
   max-height: min(270px, 42vh);
@@ -1114,7 +1135,11 @@ textarea::placeholder { color: var(--subtle); }
 .provider-picker button {
   min-width: 0;
   min-height: 32px;
-  padding: 4px 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 4px 8px;
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
   background: transparent;
@@ -1254,7 +1279,7 @@ textarea::placeholder { color: var(--subtle); }
 }
 #effort:disabled { cursor: default; }
 
-/* Single Unified Footer Bar (combines Bridge + Provider + Ready + Execution Toggle) */
+/* Single Unified Footer Bar: Left (Local · Sẵn sàng) | Right (Cho phép chạy cell + Provider chip with logo) */
 .unified-footer {
   display: flex;
   align-items: center;
@@ -1269,10 +1294,18 @@ textarea::placeholder { color: var(--subtle); }
   align-items: center;
   gap: 5px;
   min-width: 0;
-  flex: 1 1 auto;
+  flex: 0 1 auto;
   overflow: hidden;
   font-size: 11.5px;
   color: var(--muted);
+}
+.footer-right {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  min-width: 0;
+  flex: 0 1 auto;
 }
 .badge, .activity, .execution-control {
   display: inline-flex;
@@ -1284,17 +1317,38 @@ textarea::placeholder { color: var(--subtle); }
 .badge { flex: none; white-space: nowrap; }
 .badge.online { color: var(--ink); font-weight: 600; }
 .footer-sep { flex: none; color: var(--control); }
+.provider-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+  max-width: 170px;
+  padding: 2.5px 8px 2.5px 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--ink);
+  font-size: 11.5px;
+  font-weight: 600;
+  white-space: nowrap;
+  transition: background-color .14s ease, border-color .14s ease;
+}
+.provider-chip:hover {
+  background: var(--hover);
+  border-color: var(--border);
+}
+.provider-chip .provider-icon { width: 13px; height: 13px; }
+.provider-chip .provider-icon svg { width: 13px; height: 13px; }
 #account-status {
-  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--ink);
-  font-weight: 550;
+  color: inherit;
+  font-weight: inherit;
 }
 .activity {
-  flex: 0 2 auto;
+  flex: 0 1 auto;
   min-width: 0;
   overflow: hidden;
 }
@@ -1369,9 +1423,14 @@ textarea::placeholder { color: var(--subtle); }
 .execution-control input:focus-visible + .toggle-track { outline: 2px solid var(--accent); outline-offset: 2px; }
 .execution-control:has(input:disabled) { opacity: .55; cursor: default; }
 
-@media (max-width: 340px) {
+@media (max-width: 390px) {
   .activity-sep, #activity { display: none; }
+  .provider-chip { max-width: 118px; }
+}
+@media (max-width: 340px) {
   .project-scope { max-width: 108px; }
+  .provider-chip { max-width: 96px; padding-inline: 5px 6px; }
+  .execution-control { padding-inline: 4px 6px; font-size: 11px; }
 }
 @media (prefers-reduced-motion: reduce) {
   button, .chat-tab, .composer, .execution-control, .toggle-track, .toggle-track::after { transition: none; }
