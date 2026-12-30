@@ -1,13 +1,27 @@
 {
   "manifest_version": 3,
-  "name": "Codex for Colab",
-  "description": "Chat với Codex bên cạnh notebook Google Colab, qua bridge chạy trên máy bạn.",
+  "name": "Colab-Buddy",
+  "description": "Trợ lý AI đồng hành bên cạnh notebook Google Colab, qua bridge chạy trên máy bạn.",
   "version": "0.1.0",
   "minimum_chrome_version": "116",
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
   "permissions": ["sidePanel", "storage", "activeTab", "nativeMessaging"],
   "host_permissions": ["https://colab.research.google.com/*", "http://127.0.0.1:8766/*"],
   "background": { "service_worker": "background.js" },
-  "action": { "default_title": "Mở Codex cho notebook này" },
+  "action": {
+    "default_title": "Mở Colab-Buddy cho notebook này",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    }
+  },
   "content_security_policy": {
     "extension_pages": "script-src 'self'; object-src 'none'; connect-src ws://127.0.0.1:8766 http://127.0.0.1:8766; img-src 'self' data:;"
   }

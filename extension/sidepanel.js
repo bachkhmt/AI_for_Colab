@@ -46,6 +46,7 @@ const voice = new VoiceInput({ prompt: $('prompt'), onChange: updateVoice, onEnd
 } });
 let voiceRequest, microphoneWindow;
 let workingTimer, workingSince, lastDeltaAt = 0;
+let lastHandoffKey = '', handoffDismissed = false;
 
 function identity(url) {
   try { const value = new URL(url); return value.origin === 'https://colab.research.google.com' && /^\/(drive|github|gist|notebooks)\/.+/.test(value.pathname) ? value.origin + value.pathname : null; } catch { return null; }
@@ -372,7 +373,9 @@ function updateControls() {
     onClose: client?.supportsChatClose ? closeChat : undefined,
   });
   const targets = session && !blankActive ? handoffTargets() : [];
-  $('handoff-panel').hidden = !targets.length;
+  $('handoff-toggle').hidden = !targets.length;
+  $('handoff-toggle').disabled = !ready || sending || connecting || session?.busy || session?.pendingTools;
+  if (!targets.length) showHandoffPanel(false);
   for (const button of $('handoff-targets').children) {
     const target = button.dataset.handoff, compact = target === provider();
     button.hidden = !targets.includes(target);
@@ -382,7 +385,11 @@ function updateControls() {
     button.style.order = compact ? 1 : 0;
     button.disabled = !ready || sending || connecting || session?.busy || session?.pendingTools;
   }
-  $('handoff-info').hidden = !session?.handoff;
+  const handoffKey = session?.handoff ? `${session.chatId}:${session.handoff.sourceProvider}:${session.handoff.pageCount}:${session.handoff.incomplete}` : '';
+  if (handoffKey !== lastHandoffKey) { lastHandoffKey = handoffKey; handoffDismissed = false; }
+  const showHandoffInfo = Boolean(session?.handoff && !handoffDismissed);
+  $('handoff-banner').hidden = !showHandoffInfo;
+  $('handoff-info').hidden = !showHandoffInfo;
   if (session?.handoff) {
     $('handoff-info').textContent = (session.handoff.sourceProvider === provider() ? 'Chat gọn từ chat trước'
       : 'Đã chép lịch sử từ ' + (providers[session.handoff.sourceProvider]?.name || session.handoff.sourceProvider)) +
@@ -444,9 +451,22 @@ function clearProjectLookup() {
   projectStatus();
 }
 
+function showHandoffPanel(open) {
+  $('handoff-panel').hidden = !open;
+  $('handoff-toggle').setAttribute('aria-expanded', String(open));
+  if (open) { showProjectPanel(false); showSettingsPanel(false); }
+}
+
+function showSettingsPanel(open) {
+  $('settings').hidden = !open;
+  $('settings-toggle').setAttribute('aria-expanded', String(open));
+  if (open) { showHandoffPanel(false); showProjectPanel(false); }
+}
+
 function showProjectPanel(open) {
   $('project-panel').hidden = !open;
   $('project-toggle').setAttribute('aria-expanded', String(open));
+  if (open) { showHandoffPanel(false); showSettingsPanel(false); }
   if (!open) clearProjectLookup();
 }
 
@@ -581,6 +601,7 @@ function renderSession(next, { prepend = false } = {}) {
     conversation.scrollHeight - conversation.scrollTop - conversation.clientHeight < 90;
   if (!same) {
     showProjectPanel(false);
+    showHandoffPanel(false);
     $('project-path').value = next.projectDir || '';
     if (!sameNotebook && next.chatId) restoreDraft(draftKey(next.key, next.chatId));
     if (renderFrame !== undefined) cancelAnimationFrame(renderFrame);
@@ -611,7 +632,13 @@ function renderSession(next, { prepend = false } = {}) {
   $('notebook-title').textContent = next.title.replace(/ - Colab$/, '');
   $('notebook-state').textContent = next.connected ? 'Đã kết nối' : 'Chưa kết nối';
   $('notebook-dot').classList.toggle('online', next.connected);
-  $('connect-notebook').textContent = next.connected ? 'Kết nối lại' : 'Kết nối notebook';
+  const connectLabel = next.connected ? 'Kết nối lại' : 'Kết nối notebook';
+  $('connect-notebook-label').textContent = connectLabel;
+  $('connect-notebook').dataset.connected = String(Boolean(next.connected));
+  $('connect-notebook').setAttribute('aria-label', connectLabel);
+  $('connect-notebook').title = next.connected
+    ? 'Kết nối lại MCP với Colab'
+    : 'Kết nối MCP để đọc và sửa notebook, kể cả khi runtime đang tắt. Colab có thể tải lại notebook.';
   $('allow-execution').checked = next.allowExecution;
   if (!same || modelChanged) updateModelPicker();
   loadProviderMetadata();
@@ -633,6 +660,7 @@ async function bindPanelTab() {
   }
   if (previousKey !== key) {
     showProjectPanel(false);
+    showHandoffPanel(false);
     $('project-path').value = '';
     $('project-scope').hidden = true;
     $('project-current').textContent = '';
@@ -648,7 +676,9 @@ async function bindPanelTab() {
     $('load-history').hidden = true;
     $('chat-tabs').hidden = true;
     updateModelPicker();
-    $('notebook-title').textContent = 'Mở một notebook Colab'; $('notebook-state').textContent = 'Chọn notebook để bắt đầu'; $('notebook-dot').classList.remove('online'); updateControls(); return;
+    $('notebook-title').textContent = 'Mở một notebook Colab'; $('notebook-state').textContent = 'Chọn notebook để bắt đầu'; $('notebook-dot').classList.remove('online');
+    $('connect-notebook').dataset.connected = 'false'; $('connect-notebook-label').textContent = 'Kết nối notebook'; $('connect-notebook').setAttribute('aria-label', 'Kết nối notebook');
+    updateControls(); return;
   }
   notebook = { key, url: tab.url, title: tab.title || 'Colab notebook' };
   $('notebook-title').textContent = notebook.title.replace(/ - Colab$/, '');
@@ -941,6 +971,7 @@ async function changeChat(method, targetChatId, params = {}) {
 }
 $('new-chat').addEventListener('click', () => changeChat('chat/new'));
 async function handoffChat(target) {
+  showHandoffPanel(false);
   endVoice();
   const notebookKey = notebook?.key;
   const text = $('prompt').value, files = [...attachments];
@@ -969,6 +1000,30 @@ async function closeChat(id) {
   if (!activeBlank && !confirm(`Ẩn "${tab.title}" khỏi sidebar? Lịch sử trên máy vẫn được giữ.`)) return;
   await changeChat('chat/close', id);
 }
+$('handoff-toggle').addEventListener('click', () => {
+  const open = $('handoff-panel').hidden;
+  showHandoffPanel(open);
+});
+$('dismiss-handoff').addEventListener('click', () => {
+  handoffDismissed = true;
+  $('handoff-banner').hidden = true;
+  $('handoff-info').hidden = true;
+});
+function dismissHandoffPopover(event) {
+  if (!$('handoff-panel').hidden && !$('handoff-panel').contains(event.target) &&
+      !$('handoff-toggle').contains(event.target)) showHandoffPanel(false);
+}
+document.addEventListener('pointerdown', dismissHandoffPopover);
+document.addEventListener('keydown', event => {
+  if (event.key !== 'Escape' || $('handoff-panel').hidden) return;
+  event.preventDefault();
+  showHandoffPanel(false);
+  $('handoff-toggle').focus();
+});
+$('project-scope').addEventListener('click', () => {
+  if ($('project-toggle').hidden || $('project-toggle').disabled) return;
+  $('project-toggle').click();
+});
 $('project-toggle').addEventListener('click', () => {
   const open = $('project-panel').hidden;
   showProjectPanel(open);
@@ -1051,9 +1106,7 @@ async function openProjectChat() {
 $('project-panel').addEventListener('submit', event => { event.preventDefault(); openProjectChat(); });
 $('allow-execution').addEventListener('change', async () => { try { await requestChat('execution', { enabled: $('allow-execution').checked }); } catch (err) { $('allow-execution').checked = !!session?.allowExecution; error(err.message); } });
 $('settings-toggle').addEventListener('click', () => {
-  const settings = $('settings');
-  settings.hidden = !settings.hidden;
-  $('settings-toggle').setAttribute('aria-expanded', String(!settings.hidden));
+  showSettingsPanel($('settings').hidden);
 });
 $('reconnect').addEventListener('click', () => connectBridge({ manual: true }));
 $('start-bridge').addEventListener('click', () => connectBridge({ manual: true }));

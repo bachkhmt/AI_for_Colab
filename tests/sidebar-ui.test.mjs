@@ -1146,16 +1146,19 @@ test('the handoff button transfers chat context in both directions and prepares 
       messages: current.messages.map(message => ({ ...message, imported: true })) });
     return { result: current };
   });
+  await page.locator('#handoff-toggle').click();
   const toClaude = page.getByRole('button', { name: 'Tiếp tục bằng Claude' });
   await toClaude.click();
-  await page.getByRole('button', { name: 'Tiếp tục bằng Codex' }).waitFor();
+  assert.equal(await page.locator('#handoff-panel').isVisible(), false, 'handoff popover closes after selecting a target');
   assert.match(await page.locator('#handoff-info').textContent(), /Đã chép lịch sử từ Codex/);
   assert.match(await page.locator('#handoff-info').textContent(), /có thể thiếu/);
   assert.match(await page.getByRole('textbox', { name: 'Tin nhắn cho Claude' }).inputValue(), /Tiếp tục công việc đang dở/);
   assert.equal(requests.filter(request => request.method === 'send').length, 0);
   assert.equal(await page.getByRole('tab').count(), 2);
   await page.getByRole('textbox', { name: 'Tin nhắn cho Claude' }).fill('Continue this exact draft');
+  await page.locator('#handoff-toggle').click();
   await page.getByRole('button', { name: 'Tiếp tục bằng Codex' }).click();
+  await page.locator('#handoff-toggle').click();
   await page.getByRole('button', { name: 'Tiếp tục bằng Claude' }).waitFor();
   assert.equal(await page.getByRole('textbox', { name: 'Tin nhắn cho Codex' }).inputValue(), 'Continue this exact draft');
   assert.deepEqual(requests.filter(request => request.method === 'chat/handoff').map(({ params }) => [params.provider, params.notebookKey, params.chatId, params.chatGeneration]),
@@ -1166,6 +1169,7 @@ test('the handoff button transfers chat context in both directions and prepares 
 test('a chat can continue with any other provider the bridge supports', async t => {
   const all = ['codex', 'claude', 'opencode'], buttons = page => page.locator('#handoff-targets button:visible');
   const { page: older } = await panel(t, messages(2), { providers: true, providerList: all, providerHandoff: true });
+  await older.locator('#handoff-toggle').click();
   assert.deepEqual(await buttons(older).allTextContents(), ['Claude'], 'an older bridge only transfers between Codex and Claude');
   const { page, handlers, requests } = await panel(t, messages(2), { providers: true, providerList: all, providerHandoff: true, handoffProviders: [...all, 'future'] });
   handlers.set('chat/handoff', ({ provider }, current) => {
@@ -1174,9 +1178,11 @@ test('a chat can continue with any other provider the bridge supports', async t 
       chatTabs: [...current.chatTabs, { id: chatId, title: 'Chat ' + (current.chatTabs.length + 1) }], handoff: { sourceProvider, pageCount: 1, incomplete: false } });
     return { result: current };
   });
+  await page.locator('#handoff-toggle').click();
   assert.deepEqual((await buttons(page).allTextContents()).sort(), ['Claude', 'OpenCode']);
   await page.setViewportSize({ width: 320, height: 700 });
   await page.getByRole('button', { name: 'Tiếp tục bằng OpenCode' }).click();
+  await page.locator('#handoff-toggle').click();
   await page.getByRole('button', { name: 'Tiếp tục bằng Codex' }).waitFor();
   assert.deepEqual((await buttons(page).allTextContents()).sort(), ['Claude', 'Codex']);
   assert.match(await page.locator('#handoff-info').textContent(), /từ Codex.*tới OpenCode/);
@@ -1188,6 +1194,7 @@ test('a chat can continue with any other provider the bridge supports', async t 
   answers.set('chat/handoff', ({ provider }, current) => ({ result: Object.assign(current, { provider, chatId: 'compact', threadId: null, chatGeneration: 1,
     chatTabs: [...current.chatTabs, { id: 'compact', title: 'Chat 2' }], handoff: { sourceProvider: provider, pageCount: 1, incomplete: false } }) }));
   await compact.setViewportSize({ width: 320, height: 700 });
+  await compact.locator('#handoff-toggle').click();
   await compact.getByRole('button', { name: 'Tiếp tục trong chat gọn' }).click();
   await compact.waitForFunction(() => /Chat gọn từ chat trước.*tới Codex/.test(document.querySelector('#handoff-info').textContent));
   assert.equal(sent.find(request => request.method === 'chat/handoff').params.provider, 'codex');

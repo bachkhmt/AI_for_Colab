@@ -3,33 +3,66 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Codex for Colab</title>
+  <title>Colab-Buddy</title>
   <link rel="stylesheet" href="sidepanel.css">
 </head>
 <body>
   <header class="topbar" aria-label="Notebook và công cụ chat">
-    <div class="notebook-heading">
-      <svg class="notebook-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M8 4h11v16H8a3 3 0 0 1-3-3V7a3 3 0 0 1 3-3Zm0 0v16m3-11h5m-5 4h5"/></svg>
-      <h1 id="notebook-title">Mở một notebook Colab</h1>
+    <div class="topbar-main">
+      <div class="notebook-heading" id="notebook-trigger" title="Notebook Colab hiện tại">
+        <span class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 128 128" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <path d="M 23.36 44 A 40 40 0 0 1 58 24 L 60 24 L 60 44 L 58 44 A 20 20 0 0 0 40.68 54 Z" fill="#EA4335"/>
+            <path d="M 23.36 84 A 40 40 0 0 1 23.36 44 L 40.68 54 A 20 20 0 0 0 40.68 74 Z" fill="#FBBC04"/>
+            <path d="M 60 84 L 60 104 L 58 104 A 40 40 0 0 1 23.36 84 L 40.68 74 A 20 20 0 0 0 58 84 Z" fill="#4285F4"/>
+            <path d="M 70.5 35 L 83 35 A 13 13 0 0 1 83 61 L 70.5 61 A 2.5 2.5 0 0 1 68 58.5 L 68 37.5 A 2.5 2.5 0 0 1 70.5 35 Z" fill="#10B981"/>
+            <path d="M 70.5 67 L 89.5 67 A 13.5 13.5 0 0 1 89.5 94 L 70.5 94 A 2.5 2.5 0 0 1 68 91.5 L 68 69.5 A 2.5 2.5 0 0 1 70.5 67 Z" fill="#0F6E4F"/>
+          </svg>
+        </span>
+        <h1 id="notebook-title">Mở một notebook Colab</h1>
+        <span class="notebook-status" title="Trạng thái kết nối MCP">
+          <span id="notebook-dot" class="status-dot" aria-hidden="true"></span>
+          <span id="notebook-state" class="sr-only">Chọn notebook để bắt đầu</span>
+        </span>
+      </div>
+      <div class="top-actions">
+        <button id="connect-notebook" class="connect-button" data-connected="false" title="Kết nối MCP để đọc và sửa notebook, kể cả khi runtime đang tắt. Colab có thể tải lại notebook." aria-label="Kết nối notebook" disabled>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12a8 8 0 0 1 13.7-5.6L20 8.5M20 4v4.5h-4.5M20 12a8 8 0 0 1-13.7 5.6L4 15.5M4 20v-4.5h4.5"/></svg>
+          <span id="connect-notebook-label">Kết nối</span>
+        </button>
+        <button id="handoff-toggle" class="icon-button" title="Tiếp tục cuộc trò chuyện bằng AI khác hoặc Chat gọn" aria-label="Tiếp tục bằng" aria-controls="handoff-panel" aria-expanded="false" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="6" cy="6" r="2.5"/><circle cx="18" cy="8" r="2.5"/><circle cx="6" cy="18" r="2.5"/><path d="M6 8.5v7M18 10.5c0 4-3 5.5-9.5 6"/></svg>
+        </button>
+        <button id="project-toggle" class="icon-button" title="Chat Codex theo thư mục dự án" aria-label="Chat Codex theo thư mục dự án" aria-controls="project-panel" aria-expanded="false" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+        </button>
+        <button id="new-chat" class="icon-button" title="Chat mới" aria-label="Tạo chat mới">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>
+        </button>
+        <button id="settings-toggle" class="icon-button" title="Thiết lập" aria-label="Thiết lập" aria-controls="settings" aria-expanded="false">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h4m4 0h8M4 17h9m4 0h3"/><circle cx="10" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></svg>
+        </button>
+      </div>
     </div>
-    <div class="top-actions">
-      <button id="project-toggle" class="icon-button" title="Chat Codex theo thư mục dự án" aria-label="Chat Codex theo thư mục dự án" aria-controls="project-panel" aria-expanded="false" hidden><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg></button>
-      <button id="new-chat" class="icon-button" title="Chat mới" aria-label="Tạo chat mới"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
-      <button id="settings-toggle" class="icon-button" title="Thiết lập" aria-label="Thiết lập" aria-controls="settings" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h4m4 0h8M4 17h9m4 0h3"/><circle cx="10" cy="7" r="2"/><circle cx="15" cy="17" r="2"/></svg></button>
-    </div>
-    <div class="notebook-connection">
-      <div class="notebook-status"><span id="notebook-dot" class="status-dot" aria-hidden="true"></span><span id="notebook-state">Chọn notebook để bắt đầu</span></div>
-      <button id="connect-notebook" class="secondary" title="Kết nối MCP để đọc và sửa notebook, kể cả khi runtime đang tắt. Colab có thể tải lại notebook." disabled>Kết nối notebook</button>
+    <div class="context-bar">
+      <nav id="chat-tabs" class="chat-tabs" role="tablist" aria-label="Các chat của notebook" hidden></nav>
+      <div id="project-scope" class="project-scope" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/></svg>
+        <span class="sr-only">Dự án</span>
+        <code id="project-current"></code>
+      </div>
     </div>
   </header>
-  <nav id="chat-tabs" class="chat-tabs" role="tablist" aria-label="Các chat của notebook" hidden></nav>
-  <section id="handoff-panel" class="handoff-panel" aria-label="Chuyển tiếp chat" hidden>
-    <span id="handoff-label" title="Chép lịch sử và tiến độ sang tab riêng, sau đó gửi tin nhắn để tiếp tục">Tiếp tục bằng</span>
+
+  <section id="handoff-panel" class="handoff-panel popover-sheet" aria-label="Chuyển tiếp chat" hidden>
+    <div class="popover-head">
+      <span id="handoff-label" title="Chép lịch sử và tiến độ sang tab riêng, sau đó gửi tin nhắn để tiếp tục">Tiếp tục cuộc trò chuyện bằng</span>
+      <small>Chép ngữ cảnh &amp; tiến độ sang tab mới</small>
+    </div>
     <div id="handoff-targets" class="handoff-targets" role="group" aria-labelledby="handoff-label"></div>
-    <p id="handoff-info" role="status" hidden></p>
   </section>
-  <p id="project-scope" class="project-scope" hidden><span>Dự án</span><code id="project-current"></code></p>
-  <form id="project-panel" class="project-panel" hidden>
+
+  <form id="project-panel" class="project-panel popover-sheet" hidden>
     <p id="project-help"></p>
     <label for="project-path">Đường dẫn thư mục dự án</label>
     <div class="project-path-row">
@@ -43,7 +76,8 @@
     </div>
     <p id="project-status" role="status" hidden></p>
   </form>
-  <section id="settings" class="settings" hidden>
+
+  <section id="settings" class="settings popover-sheet" hidden>
     <strong>Kết nối trên máy bạn</strong>
     <label class="bridge-preference execution-control">
       <span class="bridge-preference-text"><span>Tự khởi động bridge</span><small>Khi mở sidebar trên máy này</small></span>
@@ -55,7 +89,7 @@
       <button id="reconnect" class="secondary">Kết nối lại</button>
       <button id="stop-bridge" class="secondary" disabled>Dừng bridge</button>
     </div>
-    <p id="bridge-help" role="status">Bridge dùng phiên đăng nhập Codex trên máy này. Khi không còn sidebar và tác vụ, bridge tự mở sẽ dừng sau 2 phút.</p>
+    <p id="bridge-help" role="status">Bridge dùng phiên đăng nhập trên máy này. Khi không còn sidebar và tác vụ, bridge tự mở sẽ dừng sau 2 phút.</p>
     <details class="bridge-install">
       <summary>Cài tự khởi động lần đầu</summary>
       <p>Chép lệnh và chạy tại thư mục dự án trong Terminal (macOS) hoặc PowerShell (Windows), rồi tải lại tiện ích. Trên Windows cũng có thể mở <code>Install Bridge Autostart.cmd</code>.</p>
@@ -63,10 +97,28 @@
     </details>
     <button id="colab-permissions" class="secondary">Quyền kết nối Colab</button>
   </section>
+
   <div class="chat-sheet">
     <div id="error" class="error-banner" role="alert" hidden><span id="error-text"></span><button id="dismiss-error" aria-label="Đóng thông báo">×</button></div>
+    <div id="handoff-banner" class="handoff-banner" hidden>
+      <svg class="handoff-spark" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.8 5.2L19 10l-5.2 1.8L12 17l-1.8-5.2L5 10l5.2-1.8L12 3Z"/></svg>
+      <p id="handoff-info" role="status" hidden></p>
+      <button id="dismiss-handoff" type="button" aria-label="Ẩn thông báo chuyển tiếp">×</button>
+    </div>
     <main id="conversation" aria-label="Cuộc trò chuyện">
       <section id="welcome" class="welcome">
+        <div class="welcome-brand">
+          <span class="welcome-logo" aria-hidden="true">
+            <svg viewBox="0 0 128 128" fill="none" xmlns="http://www.w3.org/2000/svg">
+              <path d="M 23.36 44 A 40 40 0 0 1 58 24 L 60 24 L 60 44 L 58 44 A 20 20 0 0 0 40.68 54 Z" fill="#EA4335"/>
+              <path d="M 23.36 84 A 40 40 0 0 1 23.36 44 L 40.68 54 A 20 20 0 0 0 40.68 74 Z" fill="#FBBC04"/>
+              <path d="M 60 84 L 60 104 L 58 104 A 40 40 0 0 1 23.36 84 L 40.68 74 A 20 20 0 0 0 58 84 Z" fill="#4285F4"/>
+              <path d="M 70.5 35 L 83 35 A 13 13 0 0 1 83 61 L 70.5 61 A 2.5 2.5 0 0 1 68 58.5 L 68 37.5 A 2.5 2.5 0 0 1 70.5 35 Z" fill="#10B981"/>
+              <path d="M 70.5 67 L 89.5 67 A 13.5 13.5 0 0 1 89.5 94 L 70.5 94 A 2.5 2.5 0 0 1 68 91.5 L 68 69.5 A 2.5 2.5 0 0 1 70.5 67 Z" fill="#0F6E4F"/>
+            </svg>
+          </span>
+          <span class="wordmark"><strong>Colab</strong><span class="wordmark-bridge" aria-hidden="true"></span><span class="wordmark-buddy">Buddy</span></span>
+        </div>
         <h2>Hỏi về notebook</h2>
         <p>Chọn một gợi ý hoặc nhập câu hỏi bên dưới.</p>
         <p>Nội dung chat, file đính kèm và cell được đọc sẽ gửi tới nhà cung cấp AI bạn chọn. Lịch sử chat được lưu trên máy này. Chỉ gửi dữ liệu bạn có quyền chia sẻ.</p>
@@ -88,7 +140,7 @@
       <form id="chat-form" class="composer">
         <input id="file-picker" type="file" multiple hidden>
         <ul id="attachments" class="attachment-list" aria-label="File đính kèm" hidden></ul>
-        <textarea id="prompt" rows="2" aria-label="Tin nhắn cho Codex" maxlength="60000"></textarea>
+        <textarea id="prompt" rows="2" aria-label="Tin nhắn cho Codex" placeholder="Hỏi về notebook hoặc yêu cầu sửa cell…" maxlength="60000"></textarea>
         <p id="voice-status" class="voice-status" role="status" hidden><span class="voice-dot" aria-hidden="true"></span>Đang nghe… Bấm micro hoặc Esc để dừng</p>
         <div class="composer-bottom">
           <button id="attach" type="button" class="icon-button" aria-label="Đính kèm file" title="Đính kèm file · Tối đa 5 file, tổng 10 MB"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg></button>
@@ -126,13 +178,18 @@
           <button id="send" type="submit" class="send-button" aria-label="Gửi tin nhắn" title="Gửi tin nhắn" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 19V5m-6 6 6-6 6 6"/></svg></button>
         </div>
       </form>
-      <div class="composer-meta">
-        <div id="activity" class="activity" role="status"><span class="activity-dot" aria-hidden="true"></span><span id="activity-text">Sẵn sàng</span></div>
+      <div class="unified-footer">
+        <div class="footer-status">
+          <span id="bridge-status" class="badge"><i aria-hidden="true"></i>Đang nối</span>
+          <span class="footer-sep" aria-hidden="true">·</span>
+          <span id="account-status">Codex local</span>
+          <span class="footer-sep activity-sep" aria-hidden="true">·</span>
+          <div id="activity" class="activity" role="status"><span class="activity-dot" aria-hidden="true"></span><span id="activity-text">Sẵn sàng</span></div>
+        </div>
         <label class="execution-control" title="Cho phép trợ lý chạy cell theo yêu cầu của bạn"><input id="allow-execution" type="checkbox" role="switch"><span class="toggle-track" aria-hidden="true"></span><span>Cho phép chạy cell</span></label>
       </div>
     </footer>
   </div>
-  <footer class="connection-status"><span id="bridge-status" class="badge"><i aria-hidden="true"></i>Đang nối</span><span id="account-status">Codex local</span></footer>
   <script src="local-config.js"></script>
   <script src="vendor/highlightjs/highlight.min.js"></script>
   <script type="module" src="sidepanel.js"></script>
