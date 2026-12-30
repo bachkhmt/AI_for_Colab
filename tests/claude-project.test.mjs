@@ -26,11 +26,11 @@ function transcript(cwd, extra = {}) {
     tool: (output = 'tool output') => { assistant({ type: 'tool_use', name: 'Bash' }, 'tool_use'); add({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', content: output }] } }); } };
 }
 
-async function history(t) {
+async function history(t, { autoRemove = true } = {}) {
   const root = await realpath(await mkdtemp(path.join(os.tmpdir(), 'claude-history-')));
   const directory = path.join(root, 'my-repo'), env = { CLAUDE_CONFIG_DIR: path.join(root, 'claude') };
   await mkdir(directory);
-  t.after(() => rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }));
+  if (autoRemove) t.after(() => rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   const save = async (id, lines, { time, project = directory } = {}) => {
     const folder = path.join(env.CLAUDE_CONFIG_DIR, 'projects', folderName(project)), file = path.join(folder, uuid(id) + '.jsonl');
     await mkdir(folder, { recursive: true });
@@ -269,7 +269,7 @@ test('copied text is limited to recent turns and characters', async t => {
 });
 
 async function service(t) {
-  const files = await history(t), { root, directory, env } = files, stateDir = path.join(root, 'state');
+  const files = await history(t, { autoRemove: false }), { root, directory, env } = files, stateDir = path.join(root, 'state');
   await mkdir(stateDir);
   const saved = process.env.CLAUDE_CONFIG_DIR; process.env.CLAUDE_CONFIG_DIR = env.CLAUDE_CONFIG_DIR;
   const codex = new EventEmitter(); codex.close = () => {}; codex.request = async () => { throw new Error('Codex must stay idle'); };
@@ -290,6 +290,7 @@ async function service(t) {
     if (saved === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = saved;
     for (const item of services) await item.close();
     await Promise.all(runtimes.map(runtime => runtime.turnTask));
+    await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
   const chat = transcript(directory); chat.user('Earlier question'); chat.answer('Earlier answer'); await files.save(1, chat.lines);
   return { ...files, stateDir, start };

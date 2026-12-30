@@ -1,7 +1,8 @@
 """In-memory client of Google's Colab MCP. Only JSON goes to stdout.
 
-Runs in the package's uv environment. Browser-open requests are routed to the
-extension so the MCP connection attaches to the notebook that owns this chat.
+Runs in the bridge's persistent local Python virtualenv. Browser-open requests
+are routed to the extension so the MCP connection attaches to the notebook that
+owns this chat.
 """
 import asyncio
 import contextlib

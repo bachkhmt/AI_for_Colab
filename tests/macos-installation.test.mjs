@@ -42,12 +42,12 @@ test('macOS wrapper executes fixed Node and host with literal paths, args and a 
   await mkdir(path.join(root, 'bridge'), { recursive: true });
   const nodePath = path.join(root, "Node's executable"); await symlink(process.execPath, nodePath);
   await writeFile(path.join(root, 'bridge/native-host.mjs'), `
-    const data = Buffer.from(JSON.stringify({ origin: process.argv[2], args: process.argv.slice(3), path: process.env.PATH, uvx: process.env.UVX_BINARY }));
+    const data = Buffer.from(JSON.stringify({ origin: process.argv[2], args: process.argv.slice(3), path: process.env.PATH, uv: process.env.UV_BINARY, uvx: process.env.UVX_BINARY }));
     const size = Buffer.alloc(4); size.writeUInt32LE(data.length); process.stdout.end(Buffer.concat([size, data]));
   `);
   const custom = path.join(home, "Tool's $(echo literal) bin");
   const { manifest } = await writeNativeInstallation(root, [ours, ours], {
-    platform: 'darwin', home, nodePath, env: { PATH: custom + ':/usr/bin:/bin', UVX_BINARY: path.join(custom, 'uvx') },
+    platform: 'darwin', home, nodePath, env: { PATH: custom + ':/usr/bin:/bin', UV_BINARY: path.join(custom, 'uv'), UVX_BINARY: path.join(custom, 'uvx') },
   });
   assert.deepEqual(manifest.allowed_origins, [`chrome-extension://${ours}/`]);
   assert.ok(path.isAbsolute(manifest.path));
@@ -61,6 +61,7 @@ test('macOS wrapper executes fixed Node and host with literal paths, args and a 
   const result = JSON.parse(stdout.subarray(4));
   assert.equal(result.origin, origin); assert.deepEqual(result.args, ['literal $(echo nope)', "a'b"]);
   assert.ok(result.path.split(':').includes(custom)); assert.ok(result.path.split(':').includes('/opt/homebrew/bin'));
+  assert.equal(result.uv, path.join(custom, 'uv'));
   assert.equal(result.uvx, path.join(custom, 'uvx'));
   await assert.rejects(access(path.join(home, 'SHOULD_NOT_EXIST')), { code: 'ENOENT' });
 });
@@ -125,7 +126,7 @@ test('real macOS native wrapper starts, authenticates, reuses and stops an isola
   // Missing executables make any unintended model/Colab launch fail locally.
   const call = async (action, id = ours) => {
     const child = spawn(manifest.path, [`chrome-extension://${id}/`], {
-      env: { PATH: '/usr/bin:/bin', CODEX_BINARY: '/missing/codex', UVX_BINARY: '/missing/uvx' },
+      env: { PATH: '/usr/bin:/bin', CODEX_BINARY: '/missing/codex', UV_BINARY: '/missing/uv', UVX_BINARY: '/missing/uvx' },
       stdio: ['pipe', 'pipe', 'pipe'],
     });
     const output = [], errors = []; child.stdout.on('data', bytes => output.push(bytes)); child.stderr.on('data', bytes => errors.push(bytes));

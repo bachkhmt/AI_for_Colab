@@ -15,7 +15,7 @@ async function fixture(t, { mode, command, ...options } = {}) {
   const stateDir = await mkdtemp(path.join(os.tmpdir(), 'colab-claude-test-'));
   if (mode) await writeFile(path.join(stateDir, 'fake-mode'), mode);
   const codex = new EventEmitter(); codex.close = () => {}; codex.request = async () => { throw new Error('Codex must stay idle'); };
-  const calls = [], runtimes = [], state = { output: 'Cell 0: print(42)', delay: null };
+  const calls = [], runtimes = [], services = [], state = { output: 'Cell 0: print(42)', delay: null };
   const worker = new EventEmitter(); worker.close = () => {}; worker.start = async () => worker;
   worker.request = async (method, params, { beforeDispatch } = {}) => {
     beforeDispatch?.();
@@ -23,14 +23,21 @@ async function fixture(t, { mode, command, ...options } = {}) {
     calls.push(params.name); await state.delay;
     return { content: [{ type: 'text', text: state.output }] };
   };
-  const create = () => new SidebarService('/unused', { stateDir, codex, workerFactory: () => worker, claudeFactory: (cwd, extra) => {
-    const runtime = new ClaudeRuntime(cwd, { ...extra, ...options, command: command || (async () => ({ command: process.execPath, args: [helper] })) });
-    runtimes.push(runtime); return runtime;
-  } });
+  const create = () => {
+    const created = new SidebarService('/unused', { stateDir, codex, workerFactory: () => worker, claudeFactory: (cwd, extra) => {
+      const runtime = new ClaudeRuntime(cwd, { ...extra, ...options, command: command || (async () => ({ command: process.execPath, args: [helper] })) });
+      runtimes.push(runtime); return runtime;
+    } });
+    services.push(created); return created;
+  };
   const service = create(); await service.load();
   const session = await service.open({ url }), events = [];
   service.on('event', event => events.push(event));
-  t.after(async () => { await service.close(); await Promise.all(runtimes.map(runtime => runtime.turnTask)); await rm(stateDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 }); });
+  t.after(async () => {
+    for (const item of services) await item.close();
+    await Promise.all(runtimes.map(runtime => runtime.turnTask));
+    await rm(stateDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+  });
   const finish = async (target = service, item = session) => { await target.runtime(item).turnTask; await new Promise(r => setImmediate(r)); await target.saveChain; };
   const say = async (text, model = 'big', effort) => { await service.send(session, text, model, [], effort); await finish(); return last(session); };
   const launches = async runtime => (await readFile(path.join(runtime.cwd, 'launches.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));

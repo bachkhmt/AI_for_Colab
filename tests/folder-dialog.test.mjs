@@ -26,7 +26,8 @@ test('only one folder dialog opens, and it closes with its sidebar or after the 
 });
 
 test('the starting folder must exist and is never part of the script text', async t => {
-  const directory = await mkdtemp(path.join(os.tmpdir(), 'folder "quote" $(x) ')); t.after(() => rm(directory, { recursive: true, force: true }));
+  const prefix = process.platform === 'win32' ? "folder 'quote' $(x) " : 'folder "quote" $(x) ';
+  const directory = await mkdtemp(path.join(os.tmpdir(), prefix)); t.after(() => rm(directory, { recursive: true, force: true }));
   const starts = [], command = start => { starts.push(start); return script('')(); };
   for (const value of [directory, path.join(directory, 'missing'), 'relative', 'a\0b', undefined]) await chooseFolder(value, { platform: 'darwin', command });
   assert.deepEqual(starts, [directory, undefined, undefined, undefined, undefined]);

@@ -57,6 +57,7 @@ const providers = {
   codex: { name: 'Codex', account: 'ChatGPT', login: 'Chạy codex login trên máy bạn rồi kết nối lại.' },
   opencode: { name: 'OpenCode', account: 'OpenCode', login: 'Chạy opencode auth login trên máy bạn, rồi bấm Tải lại model.' },
   claude: { name: 'Claude', account: 'Claude', login: 'Chạy claude auth login trong Terminal trên máy bạn, rồi bấm Tải lại model.' },
+  antigravity: { name: 'Antigravity', account: 'Antigravity', login: 'Đặt GEMINI_API_KEY (hoặc dùng Vertex AI) trên máy bạn, khởi động lại bridge rồi bấm Tải lại model.' },
 };
 const projectSources = { codex: { name: 'Codex', source: 'Codex app/CLI' }, claude: { name: 'Claude', source: 'Claude Code' } };
 function providerName() { return (providers[provider()] || providers.codex).name; }

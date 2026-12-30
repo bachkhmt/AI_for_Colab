@@ -1,10 +1,10 @@
 # Codex for Colab
 
-Chat với trợ lý AI ngay bên cạnh notebook Google Colab. Sidebar là một tiện ích Chrome kết nối với bridge chạy trên máy bạn để đọc, sửa hoặc chạy cell theo yêu cầu. **Codex vẫn là backend mặc định**, dùng tài khoản ChatGPT đã đăng nhập trong Codex CLI. Bạn có thể chuyển sang **Claude** (chạy Claude Code trên máy) hoặc **OpenCode** trong bộ chọn model.
+Chat với trợ lý AI ngay bên cạnh notebook Google Colab. Sidebar là một tiện ích Chrome kết nối với bridge chạy trên máy bạn để đọc, sửa hoặc chạy cell theo yêu cầu. **Codex vẫn là backend mặc định**, dùng tài khoản ChatGPT đã đăng nhập trong Codex CLI. Bạn có thể chuyển sang **Claude** (chạy Claude Code trên máy), **OpenCode** hoặc **Antigravity** trong bộ chọn model.
 
 ## Cài đặt và cập nhật trên macOS
 
-Cần **Chrome 116+**, **Node.js 22.13+**, Git, `uvx` và Codex CLI. Nếu đã cài Homebrew, có thể cài Node và uv bằng `brew install node@22 uv`; bảo đảm `node`, `npm`, `git`, `uvx` và `codex` chạy được trong Terminal. Đăng nhập Codex bằng `codex login` nếu chưa đăng nhập. Không dùng các file `.cmd` trên Mac.
+Cần **Chrome 116+**, **Node.js 22.13+**, Git, `uv` và Codex CLI. Nếu đã cài Homebrew, có thể cài Node và uv bằng `brew install node@22 uv`; bảo đảm `node`, `npm`, `git`, `uv` và `codex` chạy được trong Terminal. Đăng nhập Codex bằng `codex login` nếu chưa đăng nhập. Không dùng các file `.cmd` trên Mac.
 
 Tại thư mục dự án chứa `package.json`, chạy:
 
@@ -25,7 +25,7 @@ npm run install:autostart
 
 Nếu không dò được ID, trong sidebar mở **Thiết lập → Cài tự khởi động lần đầu → Chép lệnh cài đặt**, rồi dán vào Terminal tại thư mục dự án. Tải lại tiện ích sau khi cài. Bộ cài chỉ đăng ký Native Messaging cho tài khoản macOS hiện tại; không cần `sudo`, không tạo Login Item hoặc LaunchAgent. Hỗ trợ Chrome, Chromium và Chrome for Testing với thư mục dữ liệu mặc định. Hồ sơ dùng `--user-data-dir` riêng cần đăng ký host trong `NativeMessagingHosts` của thư mục dữ liệu đó theo tài liệu Chrome.
 
-Chrome mở từ Finder không đọc cấu hình shell. Bộ cài lưu PATH tại lúc cài, thêm thư mục chứa Node, `~/.local/bin`, `~/.cargo/bin`, `~/.opencode/bin`, `~/.npm-global/bin`, `/opt/homebrew/bin` và `/usr/local/bin`. Với CLI ở chỗ khác, đặt `CODEX_BINARY`, `UVX_BINARY` hoặc `OPENCODE_BINARY` thành đường dẫn tuyệt đối trước khi cài lại. Không đặt token/API key vào các biến đường dẫn này. Cài lại khi di chuyển dự án hoặc cập nhật đường dẫn Node/CLI; bộ cài từ chối ghi đè đăng ký đang thuộc checkout khác.
+Chrome mở từ Finder không đọc cấu hình shell. Bộ cài lưu PATH tại lúc cài, thêm thư mục chứa Node, `~/.local/bin`, `~/.cargo/bin`, `~/.opencode/bin`, `~/.npm-global/bin`, `/opt/homebrew/bin` và `/usr/local/bin`. Với CLI ở chỗ khác, đặt `CODEX_BINARY`, `UV_BINARY` (hoặc `COLAB_PYTHON_BINARY`, `ANTIGRAVITY_PYTHON_BINARY`), `OPENCODE_BINARY` hoặc `CLAUDE_BINARY` thành đường dẫn tuyệt đối trước khi cài lại. Không đặt token/API key vào các biến đường dẫn này. Cài lại khi di chuyển dự án hoặc cập nhật đường dẫn Node/CLI; bộ cài từ chối ghi đè đăng ký đang thuộc checkout khác.
 
 Gỡ tự khởi động bằng `npm run uninstall:autostart`; lịch sử và đăng nhập được giữ lại. Để dừng bridge thủ công, dùng `Ctrl+C` trong Terminal hoặc `node scripts/stop.mjs`.
 
@@ -100,13 +100,23 @@ npm.cmd run test:opencode
 
 Bài kiểm tra xác nhận trả lời trực tiếp, gọi công cụ Colab, chặn chạy cell khi chưa bật quyền, tiếp tục phiên sau khi đổi tab và hủy lượt đang chạy. Giao thức dựa trên [OpenCode Server API](https://opencode.ai/docs/server/). Muốn dùng Claude trực tiếp, xem mục **Dùng thêm Claude**.
 
+## Dùng thêm Antigravity (tùy chọn)
+
+Backend **Antigravity** chạy agent bằng [Google Antigravity SDK](https://github.com/google-antigravity/antigravity-sdk-python) (`google-antigravity` trên PyPI). Bridge tự tạo một persistent virtualenv cục bộ trong `.state/venv-antigravity` bằng `uv` (với `--no-cache` và cách ly `UV_CACHE_DIR`) ở lần dùng đầu tiên hoặc khi chạy `npm run setup -- --antigravity`, rồi gọi trực tiếp `python` từ venv đó ở runtime — không cần cài gói Python toàn cục và không giữ tiến trình `uv`/`uvx` chạy ngầm.
+
+1. Cài [uv](https://docs.astral.sh/uv/) (đã cần cho kết nối Colab) và có khóa Gemini API: đặt biến môi trường `GEMINI_API_KEY` (hoặc `ANTIGRAVITY_API_KEY`) rồi mở lại bridge. Với Vertex AI, đặt `GOOGLE_GENAI_USE_VERTEXAI=True`, `GOOGLE_CLOUD_PROJECT`, `GOOGLE_CLOUD_LOCATION` và chạy `gcloud auth application-default login`.
+2. Bấm tên model → **Nhà cung cấp** → **Antigravity**, chọn model rồi **Kết nối notebook** như với các backend khác. Mặc định dùng model mặc định của SDK; thêm model khác bằng `ANTIGRAVITY_MODELS=model-a,model-b`. Mức effort ánh xạ sang thinking level (`minimal` … `xhigh`).
+3. Antigravity không được cấp công cụ tích hợp (shell, file, web). Agent chỉ thấy các công cụ của chat (hai công cụ notebook, cùng công cụ đọc dự án/lịch sử chuyển tiếp khi có) qua MCP loopback của bridge, có token riêng cho từng chat, và đi qua cùng chính sách **Cho phép chạy cell**, nút **Dừng**, file đính kèm và hoạt động trực tiếp như các backend khác. Phiên hội thoại lưu trong `.state/workspace/antigravity/` và được tiếp tục khi quay lại tab. Đổi model hoặc effort giữa hai lượt sẽ khởi động lại worker nhưng giữ cùng phiên.
+
+Lần chạy đầu `uv` tạo `.state/venv-antigravity` và tải SDK nên có thể mất vài chục giây; các lần sau chạy trực tiếp `python` trong venv ngay lập tức. Kiểm tra bằng `npm.cmd test` (dùng worker giả, không cần khóa API).
+
 ## Cài lần đầu trên Windows
 
 ### 1. Chuẩn bị công cụ
 
 - **Google Chrome 116 trở lên.** Dùng cùng một hồ sơ Chrome để cài tiện ích và mở notebook.
 - **Node.js 22.13 trở lên.** Chọn bản LTS và cài bằng Windows Installer. npm đi kèm Node.js. [Tải Node.js](https://nodejs.org/en/download)
-- **Git for Windows.** Git dùng để tải mã nguồn dự án và giúp `uvx` tải Colab MCP ở lần kết nối đầu tiên. [Tải Git for Windows](https://git-scm.com/install/windows)
+- **Git for Windows.** Git dùng để tải mã nguồn dự án và giúp `uv` tải Colab MCP vào virtualenv cục bộ `.state/venv-colab` khi chạy `setup`. [Tải Git for Windows](https://git-scm.com/install/windows)
 
 Mở **PowerShell**. Chỉ chạy lệnh cài của công cụ bạn còn thiếu. [Cài uv trên Windows](https://docs.astral.sh/uv/getting-started/installation/#winget) · [Bộ cài Codex CLI](https://learn.chatgpt.com/docs/config-file/environment-variables#installer-variables)
 
@@ -121,7 +131,7 @@ Mở lại PowerShell để nhận PATH mới rồi kiểm tra các lệnh sau �
 node --version
 npm.cmd --version
 git --version
-uvx --version
+uv --version
 codex --version
 ```
 
@@ -151,7 +161,7 @@ npm.cmd run setup
 npm.cmd start
 ```
 
-`npm.cmd run setup` tạo khóa kết nối riêng cho máy và in đường dẫn thư mục `extension` cần chọn ở bước sau. Khi thấy **Colab Codex Sidebar ready**, giữ cửa sổ PowerShell mở để bridge tiếp tục chạy. Trên Windows, `npm.cmd` cũng chạy được khi PowerShell chặn `npm.ps1`.
+`npm.cmd run setup` tạo khóa kết nối riêng cho máy, chuẩn bị sẵn persistent Python virtualenv tại `.state/venv-colab` (dùng `uv` một lần rồi thoát, không giữ `uvx` chạy ngầm), cập nhật `.agents/mcp_config.json` trỏ tới binary `colab-mcp` trong venv đó, và in đường dẫn thư mục `extension` cần chọn ở bước sau. Khi thấy **Colab Codex Sidebar ready**, giữ cửa sổ PowerShell mở để bridge tiếp tục chạy. Trên Windows, `npm.cmd` cũng chạy được khi PowerShell chặn `npm.ps1`.
 
 ### 4. Nạp tiện ích vào Chrome
 
@@ -248,11 +258,11 @@ Nếu đã cài tự khởi động, có thể dừng qua **Thiết lập → D�
 | Sidebar báo thiếu cấu hình hoặc sai khóa ghép cặp | Chạy `npm.cmd run setup` trong đúng thư mục dự án, rồi tải lại tiện ích. |
 | Có **Local** nhưng notebook chưa kết nối | Bấm **Kết nối notebook** và xem Colab có đang chờ xác nhận **Connect** không. Nếu kết nối hết thời gian, chọn **⚙ → Quyền kết nối Colab**, đặt **Local network access / Loopback network** thành **Allow** cho Colab, rồi thử lại. |
 | Chrome không thấy **Codex for Colab** | Kiểm tra thẻ tiện ích đã bật trong `chrome://extensions/` của hồ sơ đang dùng. Mở notebook Colab trước khi bấm biểu tượng tiện ích. |
-| Bridge không tìm được `codex` hoặc `uvx` | Mở lại PowerShell và kiểm tra bằng `where.exe codex.exe` và `where.exe uvx.exe`. Nếu dùng vị trí cài riêng, đặt `CODEX_BINARY` hoặc `UVX_BINARY` thành đường dẫn đầy đủ tới file `.exe` trong PowerShell trước khi chạy bridge. |
+| Bridge không tìm được `codex` hoặc `uv` | Mở lại PowerShell và kiểm tra bằng `where.exe codex.exe` và `where.exe uv.exe`. Nếu dùng vị trí cài riêng, đặt `CODEX_BINARY` hoặc `UV_BINARY` (hoặc `COLAB_PYTHON_BINARY` / `ANTIGRAVITY_PYTHON_BINARY` trỏ trực tiếp tới `python.exe`) thành đường dẫn đầy đủ trong PowerShell trước khi chạy bridge. |
 
 ## Kiến trúc và kiểm thử
 
-Chrome Side Panel → bridge WebSocket cục bộ tại `127.0.0.1:8766` → Codex app-server hoặc OpenCode server → lớp kiểm soát công cụ của bridge → Google Colab MCP → notebook đang kết nối. [Codex app-server](https://learn.chatgpt.com/docs/app-server) · [Google Colab MCP](https://github.com/googlecolab/colab-mcp)
+Chrome Side Panel → bridge WebSocket cục bộ tại `127.0.0.1:8766` → Codex app-server, Claude Code CLI, OpenCode server hoặc Antigravity SDK worker → lớp kiểm soát công cụ của bridge → Google Colab MCP → notebook đang kết nối. [Codex app-server](https://learn.chatgpt.com/docs/app-server) · [Google Colab MCP](https://github.com/googlecolab/colab-mcp)
 
 - `npm test` kiểm tra khóa notebook, cách ly phiên, quyền chạy cell, phân trang lịch sử, lưu dữ liệu, timeout và giao diện trên Chromium. Cài trình duyệt kiểm thử lần đầu bằng `npx playwright install chromium`.
 - `npm run test:live -- --turn` thử app-server và Colab MCP thật với notebook giả lập. Lệnh dùng một lượt Codex.

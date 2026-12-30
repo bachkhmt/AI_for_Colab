@@ -134,7 +134,9 @@ export class OpenCodeRuntime extends NotebookMcpRuntime {
     this.child = spawn(executable.command, [...executable.args, 'serve', '--hostname=127.0.0.1', '--port=0'], {
       cwd: this.cwd, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
     });
-    this.child.on('exit', () => {
+    const child = this.child;
+    this.childExited = new Promise(resolve => { child.once('close', resolve); child.once('error', resolve); });
+    child.on('exit', () => {
       this.client = null;
       if (!this.closed) { this.close(); this.emit('exit'); }
     });
@@ -337,6 +339,12 @@ export class OpenCodeRuntime extends NotebookMcpRuntime {
     this.closed = true;
     if (this.turn) { this.turn.interrupted = true; this.turn.abort.abort(); }
     this.closeMcp('OpenCode đã đóng.');
-    this.child?.kill(); this.client = null;
+    const child = this.child;
+    child?.kill(); this.client = null;
+    if (child && this.childExited && child.exitCode === null) {
+      let timer;
+      this.closing = Promise.race([this.childExited, new Promise(resolve => { timer = setTimeout(() => { child.kill('SIGKILL'); resolve(); }, 2000); timer.unref(); })])
+        .finally(() => clearTimeout(timer));
+    }
   }
 }

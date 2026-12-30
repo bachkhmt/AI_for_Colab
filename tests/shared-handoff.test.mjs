@@ -8,6 +8,7 @@ import path from 'node:path';
 import { PROVIDERS, SidebarService } from '../bridge/runtime.mjs';
 import { ClaudeRuntime } from '../bridge/claude-runtime.mjs';
 import { OpenCodeRuntime } from '../bridge/opencode-runtime.mjs';
+import { AntigravityRuntime } from '../bridge/antigravity-runtime.mjs';
 import { NotebookMcpRuntime } from '../bridge/notebook-mcp.mjs';
 
 const url = 'https://colab.research.google.com/drive/shared-handoff-test';
@@ -38,7 +39,9 @@ async function fixture(t, { apiVersion = 2, startupTimeoutMs } = {}) {
     const service = new SidebarService(root, { stateDir, codex, workerFactory: () => worker,
       claudeFactory: (cwd, extra) => track(new ClaudeRuntime(cwd, { ...extra, command: async () => ({ command: process.execPath, args: [helper('fake-claude')] }) })),
       openCodeFactory: (cwd, extra) => track(new OpenCodeRuntime(cwd, { ...extra, ...(startupTimeoutMs ? { startupTimeoutMs } : {}),
-        command: async () => ({ command: process.execPath, args: [helper('fake-opencode-memory'), String(apiVersion)], apiVersion }) })) });
+        command: async () => ({ command: process.execPath, args: [helper('fake-opencode-memory'), String(apiVersion)], apiVersion }) })),
+      antigravityFactory: (cwd, extra) => track(new AntigravityRuntime(cwd, { ...extra, env: { ...process.env, GEMINI_API_KEY: 'test-key' },
+        command: async () => ({ command: process.execPath, args: [helper('fake-antigravity-worker')] }) })) });
     services.push(service); await service.load();
     return { service, session: await service.open({ url }), worker };
   };
@@ -46,7 +49,7 @@ async function fixture(t, { apiVersion = 2, startupTimeoutMs } = {}) {
     for (const service of services) await service.close();
     await Promise.all(runtimes.map(runtime => runtime.stopProcess?.()));
     if (previousConfig === undefined) delete process.env.CLAUDE_CONFIG_DIR; else process.env.CLAUDE_CONFIG_DIR = previousConfig;
-    await new Promise(resolve => setTimeout(resolve, 80)); await rm(root, { recursive: true, force: true });
+    await new Promise(resolve => setTimeout(resolve, 80)); await rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
   const mode = value => writeFile(path.join(stateDir, 'fake-opencode-mode'), value);
   return { ...await create(), create, root, runtimes, injected, mode };
@@ -54,7 +57,7 @@ async function fixture(t, { apiVersion = 2, startupTimeoutMs } = {}) {
 
 async function ask(service, session, text) {
   const provider = service.provider(session);
-  await service.send(session, text, { codex: 'model', claude: 'big', opencode: 'fixture/model', fourth: 'any' }[provider]);
+  await service.send(session, text, { codex: 'model', claude: 'big', opencode: 'fixture/model', antigravity: 'model-a', fourth: 'any' }[provider]);
   if (provider === 'codex') {
     const id = 'answer-' + text; await service.onCodex({ method: 'item/completed', params: { threadId: session.threadId, item: { id, type: 'agentMessage', text: 'Codex answer to ' + text } } });
     await service.onCodex({ method: 'turn/completed', params: { threadId: session.threadId, turn: { id: session.turnId, status: 'completed' } } });

@@ -55,7 +55,7 @@ export async function writeNativeInstallation(root, ids, { nodePath = process.ex
   if (platform === 'darwin') {
     if (!path.isAbsolute(nodePath)) throw new Error('Node path phải là đường dẫn tuyệt đối.');
     const exports = { PATH: macosEnvironment({ env, home, nodePath }).PATH };
-    for (const key of ['CODEX_BINARY', 'UVX_BINARY', 'OPENCODE_BINARY', 'CLAUDE_BINARY']) if (env[key]) exports[key] = env[key];
+    for (const key of ['CODEX_BINARY', 'UV_BINARY', 'UVX_BINARY', 'COLAB_PYTHON_BINARY', 'ANTIGRAVITY_PYTHON_BINARY', 'OPENCODE_BINARY', 'CLAUDE_BINARY']) if (env[key]) exports[key] = env[key];
     await writeFile(wrapper, '#!/bin/sh\n' + Object.entries(exports).map(([key, value]) => `export ${key}=${shellQuote(value)}\n`).join('') +
       `exec ${shellQuote(nodePath)} ${shellQuote(path.join(root, 'bridge/native-host.mjs'))} "$@"\n`, { mode: 0o700 });
     await chmod(wrapper, 0o700);

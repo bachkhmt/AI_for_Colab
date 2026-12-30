@@ -14,26 +14,24 @@ import { SessionStore } from './session-store.mjs';
 import { OpenCodeRuntime } from './opencode-runtime.mjs';
 import { PROVIDERS, PROJECT_PROVIDERS } from './providers.mjs';
 import { ClaudeRuntime } from './claude-runtime.mjs';
+import { AntigravityRuntime, antigravityCommand, resolveAntigravityCommand } from './antigravity-runtime.mjs';
+import {
+  COLAB_PACKAGE,
+  COLAB_MAC_ARM_CONSTRAINTS,
+  COLAB_MAC_EXCLUDE_NEWER,
+  colabEnvSpec,
+  ensureColabPythonEnv,
+  findUvExecutable,
+} from './python-env.mjs';
 import { createHash } from 'node:crypto';
 import { resolveMacExecutable } from './executables.mjs';
 import { checkProjectDirectory, clip, listProjectChats, projectCodexConfig, projectDirectory, projectTools, readProjectTool, readProjectTranscript } from './project-chat.mjs';
 import { claudeConfigDirectory, listClaudeChats, readClaudeTranscript } from './claude-history.mjs';
 import { copyHandoffMessages, recordTurnOutcome, createHandoff, handoffContext, handoffTools, isHandoffTool, callHandoffTool } from './handoff.mjs';
 
-export const COLAB_PACKAGE = 'git+https://github.com/googlecolab/colab-mcp@b9ab3899e0f1fa493390b1fd6d54aa2e464ecdf1';
-// These native wheels failed to load on macOS arm64 with Python 3.14.
-const COLAB_MAC_ARM_DEPENDENCIES = [
-  '--with', 'pydantic-core!=2.50.5',
-  '--with', 'charset-normalizer!=3.5.3',
-  '--with', 'pyyaml!=6.0.4',
-  '--with', 'cffi!=2.1.1',
-];
-// Gatekeeper re-checks native libraries in every new uv environment launched under Chrome.
-// A fixed resolution keeps reusing the approved environment instead of rebuilding on each release.
-const COLAB_MAC_EXCLUDE_NEWER = '2026-12-18T00:00:00Z';
-export function colabWorkerArguments(root, { platform = process.platform, arch = process.arch } = {}) {
-  const pinned = platform === 'darwin' ? ['--exclude-newer', COLAB_MAC_EXCLUDE_NEWER, ...(arch === 'arm64' ? COLAB_MAC_ARM_DEPENDENCIES : [])] : [];
-  return ['--from', COLAB_PACKAGE, ...pinned, 'python', path.join(root, 'bridge/colab_worker.py')];
+export { COLAB_PACKAGE, COLAB_MAC_ARM_CONSTRAINTS, COLAB_MAC_EXCLUDE_NEWER, colabEnvSpec };
+export function colabWorkerArguments(root) {
+  return [path.join(root, 'bridge/colab_worker.py')];
 }
 const RECONNECT_MESSAGE = 'Kết nối notebook đã ngắt hoặc hết thời gian chờ. Bấm "Kết nối notebook" trong sidebar. Không tự thử lại công cụ. Nếu vừa sửa hoặc chạy cell, thao tác có thể đã hoàn tất; hãy kiểm tra trạng thái trước khi lặp lại.';
 // Only a lost connection ends the notebook session. A slow cell or read never does.
@@ -77,6 +75,7 @@ function getCellsContent(result) {
 }
 
 export async function findExecutable(name) {
+  if (name === 'uv') return findUvExecutable();
   if (name === 'codex' && process.env.CODEX_BINARY) return process.env.CODEX_BINARY;
   if (name === 'uvx' && process.env.UVX_BINARY) return process.env.UVX_BINARY;
   if (process.platform === 'darwin') return resolveMacExecutable(name);
@@ -140,34 +139,42 @@ export class CodexRuntime extends EventEmitter {
 }
 
 export class ColabWorker extends EventEmitter {
-  constructor(root, { stateDir = path.join(root, '.state'), timeouts = {} } = {}) {
-    super(); this.root = root;
-    // Start with a clean cache on macOS because older caches can contain rejected native libraries.
-    this.uvCacheDir = path.join(stateDir, process.platform === 'darwin' ? 'uv-cache-macos' : 'uv-cache');
+  constructor(root, { stateDir = path.join(root, '.state'), timeouts = {}, command = null } = {}) {
+    super(); this.root = root; this.stateDir = stateDir; this.command = command;
     // How long one reply may take before the caller moves on. None of these ends the connection.
     this.timeouts = { discovery: 8000, read: 20_000, getCells: 90_000, execution: 180_000, queue: 120_000, connection: 75_000, ...timeouts };
     this.run = null; this.uncertain = null; this.edits = new Set(); this.waiters = new Set();
     this.requestChain = Promise.resolve();
+  }
+  async resolveCommand() {
+    if (this.command) return this.command();
+    if (process.env.COLAB_PYTHON_BINARY) {
+      return {
+        command: process.env.COLAB_PYTHON_BINARY,
+        args: [process.env.COLAB_WORKER_SCRIPT || path.join(this.root, 'bridge/colab_worker.py')],
+      };
+    }
+    const { pythonPath } = await ensureColabPythonEnv(this.stateDir);
+    return { command: pythonPath, args: colabWorkerArguments(this.root) };
   }
   async start() {
     if (this.closed) throw new Error(RECONNECT_MESSAGE);
     if (this.starting) return this.starting;
     if (this.rpc && !this.rpc.closed) return this;
     this.starting = (async () => {
-      const uvx = await findExecutable('uvx');
+      const launch = await this.resolveCommand();
       if (this.closed) throw new Error(RECONNECT_MESSAGE);
-      const child = spawn(uvx, colabWorkerArguments(this.root), {
+      const child = spawn(launch.command, launch.args, {
         stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
         env: {
           ...process.env,
-          UV_CACHE_DIR: process.env.UV_CACHE_DIR || this.uvCacheDir,
           PYTHONUTF8: '1',
           PYTHONUNBUFFERED: '1',
         },
       });
       this.rpc = new JsonProcess(child);
       await new Promise((resolve, reject) => {
-        const timer = setTimeout(() => { reject(new Error('Colab MCP startup timed out. Check uvx / Python installation.')); this.rpc.close(); }, 120_000);
+        const timer = setTimeout(() => { reject(new Error('Colab MCP startup timed out. Check uv / Python installation.')); this.rpc.close(); }, 120_000);
         this.rpc.on('message', message => {
           if (message.method === 'ready') { clearTimeout(timer); resolve(); }
           else this.emit('message', message);
@@ -301,7 +308,7 @@ export class ColabWorker extends EventEmitter {
 }
 
 export class SidebarService extends EventEmitter {
-  constructor(root, { stateDir = path.join(root, '.state'), codex = new CodexRuntime(), openCodeFactory = (cwd, options) => new OpenCodeRuntime(cwd, options), claudeFactory = (cwd, options) => new ClaudeRuntime(cwd, options), claudeHistoryOptions, workerFactory = () => new ColabWorker(root, { stateDir }), connectionTimeoutMs = CONNECTION_TIMEOUT_MS, idleHistoryLimit = 5 } = {}) {
+  constructor(root, { stateDir = path.join(root, '.state'), codex = new CodexRuntime(), openCodeFactory = (cwd, options) => new OpenCodeRuntime(cwd, options), claudeFactory = (cwd, options) => new ClaudeRuntime(cwd, options), antigravityFactory = (cwd, options) => new AntigravityRuntime(cwd, { command: () => resolveAntigravityCommand(stateDir), ...options }), claudeHistoryOptions, workerFactory = () => new ColabWorker(root, { stateDir }), connectionTimeoutMs = CONNECTION_TIMEOUT_MS, idleHistoryLimit = 5 } = {}) {
     super(); this.stateDir = stateDir; this.codex = codex; this.workerFactory = workerFactory; this.sessions = new Map();
     this.claudeHistoryOptions = claudeHistoryOptions;
     this.projectPrivatePaths = [stateDir, path.join(root, 'extension/local-config.js'),
@@ -314,7 +321,7 @@ export class SidebarService extends EventEmitter {
     this.attachments = new AttachmentProcessor();
     this.connectionTimeoutMs = connectionTimeoutMs;
     // Codex shares one app-server; the other providers run one process per active chat.
-    this.chatFactories = { opencode: openCodeFactory, claude: claudeFactory }; this.chatRuntimes = new Map(); this.catalogs = new Map();
+    this.chatFactories = { opencode: openCodeFactory, claude: claudeFactory, antigravity: antigravityFactory }; this.chatRuntimes = new Map(); this.catalogs = new Map();
     codex.on('message', message => { this.onCodex(message).catch(error => this.emit('serviceError', error)); });
     codex.on('exit', () => {
       for (const session of this.sessions.values()) {
@@ -1282,6 +1289,7 @@ export class SidebarService extends EventEmitter {
     this.closePromise = Promise.allSettled([...this.sessions.values()].map(session => session.loading).filter(Boolean))
       .then(() => Promise.allSettled([...this.sessions.values()].map(session => session.chatChange).filter(Boolean)))
       .then(() => Promise.allSettled([...this.chatRuntimes.values()].map(runtime => runtime.turnTask).filter(Boolean)))
+      .then(() => Promise.allSettled([...this.catalogs.values(), ...this.chatRuntimes.values()].map(runtime => runtime.closing).filter(Boolean)))
       .then(() => Promise.allSettled([...this.toolRequests]))
       .then(() => this.loaded && this.dirty ? this.save(undefined, { dirtyOnly: true }) : this.saveChain)
       .catch(error => this.emit('serviceError', error));

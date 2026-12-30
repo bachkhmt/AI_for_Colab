@@ -1,5 +1,6 @@
 node_modules/
 .state/
+.agents/mcp_config.json
 extension/local-config.js
 dist/
 test-results/

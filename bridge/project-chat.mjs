@@ -16,6 +16,8 @@ const HISTORY_REQUEST_TIMEOUT = 10_000;
 
 // Half of an emoji at the cut would make the whole request invalid JSON text for the model API.
 export const clip = (text, length) => text.slice(0, length).replace(/[\uD800-\uDBFF]$/, '');
+const sameDirectory = (left, right) => typeof left === 'string' && typeof right === 'string' &&
+  (process.platform === 'win32' ? path.resolve(left).toLowerCase() === path.resolve(right).toLowerCase() : left === right);
 
 export async function projectDirectory(value) {
   if (typeof value !== 'string' || value.length > 4096 || value.includes('\0')) throw new Error('Đường dẫn thư mục không hợp lệ.');
@@ -48,7 +50,7 @@ export async function listProjectChats(codex, directory) {
     .map(params => codex.request('thread/list', params, HISTORY_REQUEST_TIMEOUT)));
   if (!Array.isArray(all.data) || !Array.isArray(own.data)) throw new Error('Codex không trả về danh sách chat.');
   const ownIds = new Set(own.data.map(thread => thread.id));
-  return all.data.filter(thread => thread.cwd === directory && !thread.ephemeral && thread.id)
+  return all.data.filter(thread => sameDirectory(thread.cwd, directory) && !thread.ephemeral && thread.id)
     .map(thread => ({ id: thread.id, title: (thread.name || thread.preview || 'Chat Codex').slice(0, 120),
       ...(ownIds.has(thread.id) ? {} : { otherAccount: true }) }));
 }
@@ -56,11 +58,11 @@ export async function listProjectChats(codex, directory) {
 export async function readProjectTranscript(codex, directory, threadId) {
   if (typeof threadId !== 'string' || !/^[\w-]{1,128}$/.test(threadId)) throw new Error('Chọn một cuộc chat Codex hợp lệ.');
   const { data: matches } = await codex.request('thread/list', { cwd: directory, includedThreadIds: [threadId], limit: 1 }, HISTORY_REQUEST_TIMEOUT);
-  if (!matches?.some(thread => thread.id === threadId && thread.cwd === directory && !thread.ephemeral)) {
+  if (!matches?.some(thread => thread.id === threadId && sameDirectory(thread.cwd, directory) && !thread.ephemeral)) {
     throw new Error('Không tìm thấy chat Codex này trong thư mục đã chọn.');
   }
   const { thread } = await codex.request('thread/read', { threadId, includeTurns: false }, HISTORY_REQUEST_TIMEOUT);
-  if (thread?.id !== threadId || thread.cwd !== directory || thread.ephemeral) {
+  if (thread?.id !== threadId || !sameDirectory(thread.cwd, directory) || thread.ephemeral) {
     throw new Error('Chat Codex này không thuộc thư mục đã chọn.');
   }
   const { data: turns } = await codex.request('thread/turns/list', { threadId, sortDirection: 'desc', limit: TURN_LIMIT, itemsView: 'notLoaded' }, HISTORY_REQUEST_TIMEOUT);

@@ -12,7 +12,7 @@ import { WebSocket } from 'ws';
 const url = 'https://colab.research.google.com/drive/reconnect-test';
 
 test('only a closed sidebar disconnects the notebook, a dropped or replaced socket does not',
-  { timeout: 15_000, skip: process.platform === 'win32' && 'the fake uvx needs a shebang' }, async () => {
+  { timeout: 15_000 }, async () => {
   const root = fileURLToPath(new URL('../', import.meta.url));
   const directory = await mkdtemp(path.join(os.tmpdir(), 'colab-reconnect-test-'));
   const reservation = net.createServer().listen(0, '127.0.0.1');
@@ -21,7 +21,12 @@ test('only a closed sidebar disconnects the notebook, a dropped or replaced sock
   await new Promise(resolve => reservation.close(resolve));
   await writeFile(path.join(directory, 'config.json'), JSON.stringify({ port, token: 'test-pairing-key' }));
   const child = spawn(process.execPath, ['bridge/server.mjs'], { cwd: root, stdio: ['ignore', 'pipe', 'inherit', 'ipc'],
-    env: { ...process.env, COLAB_CODEX_STATE_DIR: directory, UVX_BINARY: path.join(root, 'tests/helpers/fake-uvx.mjs') } });
+    env: {
+      ...process.env,
+      COLAB_CODEX_STATE_DIR: directory,
+      COLAB_PYTHON_BINARY: process.execPath,
+      COLAB_WORKER_SCRIPT: path.join(root, 'tests/helpers/fake-uvx.mjs'),
+    } });
   const sockets = [];
   async function sidebar(panelId) {
     const socket = new WebSocket(`ws://127.0.0.1:${port}/bridge`);

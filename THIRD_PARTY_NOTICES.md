@@ -33,7 +33,7 @@ Bản ZIP chứa manifest/lockfile để người dùng chạy `npm ci`, không 
 
 ## Thành phần được gọi hoặc tải riêng
 
-- [Google Colab MCP](https://github.com/googlecolab/colab-mcp), ghim commit `b9ab3899e0f1fa493390b1fd6d54aa2e464ecdf1`: [Apache-2.0](https://github.com/googlecolab/colab-mcp/blob/b9ab3899e0f1fa493390b1fd6d54aa2e464ecdf1/LICENSE). Worker import API của gói tải bằng `uvx`; ZIP không bundle mã gói hay Python environment.
+- [Google Colab MCP](https://github.com/googlecolab/colab-mcp), ghim commit `b9ab3899e0f1fa493390b1fd6d54aa2e464ecdf1`: [Apache-2.0](https://github.com/googlecolab/colab-mcp/blob/b9ab3899e0f1fa493390b1fd6d54aa2e464ecdf1/LICENSE). Worker import API của gói được cài bằng `uv` vào persistent virtualenv cục bộ trong `.state/venv-colab`; ZIP không bundle mã gói hay Python environment.
 - Codex CLI/app-server, OpenCode CLI, Node.js, uv, Git và Chrome/Chromium được cài riêng. Giấy phép phần mềm không thay thế điều khoản tài khoản, nhà cung cấp model hoặc Colab.
 - Không kèm API key, phiên đăng nhập, `.state/` hoặc `extension/local-config.js` trong ZIP phát hành.
 

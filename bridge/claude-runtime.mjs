@@ -47,6 +47,9 @@ export async function claudeCommand({ platform = process.platform, env = process
     const candidates = [...found.filter(file => /\.exe$/i.test(file)), path.join(home, '.local/bin/claude.exe'),
       ...found.map(file => path.join(path.dirname(file), packaged)), ...(env.APPDATA ? [path.join(env.APPDATA, 'npm', packaged)] : [])];
     for (const file of candidates) if (await access(file).then(() => true, () => false)) return { command: file, args: [] };
+    const npmCli = 'node_modules/@anthropic-ai/claude-code/cli.js';
+    const scripts = [...found.map(file => path.join(path.dirname(file), npmCli)), ...(env.APPDATA ? [path.join(env.APPDATA, 'npm', npmCli)] : [])];
+    for (const script of scripts) if (await access(script).then(() => true, () => false)) return { command: process.execPath, args: [script] };
   }
   return { command: 'claude', args: [] };
 }
@@ -364,9 +367,10 @@ export class ClaudeRuntime extends NotebookMcpRuntime {
     const active = this.process, busy = this.turn?.sent;
     if (busy) this.finishTurn(this.turn, 'interrupted');
     this.closeMcp('Claude đã đóng.');
-    this.stopProcess();
-    this.metadataProcess?.stop(); this.metadataProcess?.child.kill();
+    const stopped = this.stopProcess();
+    const metadataStopped = this.metadataProcess?.stop(); this.metadataProcess?.child.kill();
     // Closing stdin lets an idle CLI exit by itself; a running turn must be ended.
     if (this.turn || busy) active?.child.kill();
+    this.closing = Promise.allSettled([stopped, metadataStopped].filter(Boolean));
   }
 }
