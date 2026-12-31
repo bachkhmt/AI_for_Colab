@@ -37,6 +37,7 @@ Nếu Colab báo tài khoản bị chặn vì chính sách, bridge ngắt kết 
 - Nút **×** ẩn tab, không xóa lịch sử trên máy. Chat Codex hoặc Claude gắn với [thư mục dự án](#thư-mục-dự-án) có thể mở lại từ biểu tượng thư mục, với nhãn **Đã ẩn**. Các chat khác hiện chưa mở lại được từ sidebar.
 - Các tab dùng chung kết nối notebook. Bản nháp và file đang chọn được giữ riêng cho từng tab, và mất khi đóng hoặc tải lại sidebar.
 - Nhóm **Đang làm việc / Đã làm việc** liệt kê công cụ đã gọi, kết quả và thời gian. Bấm tiêu đề để mở hoặc thu gọn.
+- Câu trả lời hiển thị bảng, danh sách, code và công thức LaTeX (`$…$`, `$$…$$`, `\(…\)`, `\[…\]`).
 - Sidebar hiện 50 tin nhắn gần nhất. Bấm **Xem tin nhắn trước** để tải thêm.
 
 ## Đính kèm file
