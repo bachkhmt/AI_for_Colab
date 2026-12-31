@@ -767,6 +767,12 @@ main {
 .message-body { font-size: 13.5px; line-height: 1.62; overflow-wrap: anywhere; color: var(--ink); }
 .message-body p { margin: 0 0 9px; white-space: pre-wrap; }
 .message-body p:last-child { margin-bottom: 0; }
+.message-body :is(ul, ol) { margin: 0 0 9px; padding-left: 22px; }
+.message-body li { margin: 3px 0; white-space: pre-wrap; }
+.message-body li > :is(ul, ol) { margin: 3px 0; }
+.message-body > :is(ul, ol):last-child { margin-bottom: 0; }
+.message-body .katex { font-size: 1.12em; white-space: normal; }
+.message-body .katex-display { margin: 8px 0; padding: 2px 0; overflow: auto hidden; }
 .message-body :is(h2, h3, h4, h5, h6) { margin: 13px 0 7px; font-size: 13.5px; font-weight: 700; line-height: 1.4; color: var(--ink); }
 .message-body :is(h2, h3) { font-size: 15px; }
 .message-body :is(h2, h3, h4, h5, h6):first-child { margin-top: 0; }
