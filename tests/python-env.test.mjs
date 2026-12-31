@@ -291,3 +291,11 @@ test('resolveAntigravityCommand reuses pre-provisioned venv-antigravity without 
   assert.equal(resolved.args.length, 1);
   assert.match(resolved.args[0], /antigravity_worker\.py$/);
 });
+
+test('the Antigravity SDK and its dependencies are pinned on every platform', () => {
+  for (const platform of ['darwin', 'win32', 'linux']) {
+    const spec = antigravityEnvSpec({ platform });
+    assert.match(spec.packages[0], /^google-antigravity==\d+\.\d+\.\d+$/, platform);
+    assert.match(spec.excludeNewer, /^\d{4}-\d{2}-\d{2}T/, platform);
+  }
+});

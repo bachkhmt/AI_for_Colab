@@ -10,6 +10,7 @@ import { encodeWork, sendBounded } from './work-stream.mjs';
 import { acquireProcessLock } from './process-lock.mjs';
 import { IdleShutdown } from './idle-shutdown.mjs';
 import { projectIdentity } from './bridge-control.mjs';
+import { protectInstallation } from './private-files.mjs';
 import { chooseFolder, folderDialogSupported } from './folder-dialog.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
@@ -17,6 +18,7 @@ const stateDir = process.env.COLAB_CODEX_STATE_DIR || path.join(root, '.state');
 const config = JSON.parse(await readFile(path.join(stateDir, 'config.json'), 'utf8').catch(() => { throw new Error('Run npm run setup first.'); }));
 const serverLock = await acquireProcessLock(path.join(stateDir, 'bridge.lock'));
 if (!serverLock) { console.log('Bridge is already running for this installation.'); process.exit(0); }
+for (const error of await protectInstallation(root, stateDir)) console.error('[permissions]', error.message);
 const instanceId = randomUUID();
 const managed = process.env.COLAB_CODEX_AUTOSTART === '1';
 const service = new SidebarService(root, { stateDir });

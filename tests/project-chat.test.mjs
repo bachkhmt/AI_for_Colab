@@ -245,3 +245,74 @@ test('common credential files are refused for reading', async t => {
     assert.equal((await readProjectTool(directory, 'project_read_file', { path: name })).text, 'safe', name);
   }
 });
+
+test('credential files common in data projects are refused, ordinary neighbours are not', async t => {
+  const { directory } = await fixture(t);
+  const write = async (name, content) => {
+    await mkdir(path.dirname(path.join(directory, name)), { recursive: true });
+    await writeFile(path.join(directory, name), content);
+  };
+  for (const name of ['kaggle.json', 'Kaggle.JSON', 'token.json', 'token.pickle', '.cache/huggingface/token', 'credentials',
+    'client_secret_123.apps.googleusercontent.com.json', 'client_secrets.json', 'my-app-firebase-adminsdk-ab12.json',
+    '.git/config', '.git/modules/lib/config', '.mcp.json', '.cursor/mcp.json', '.agents/mcp_config.json', '.claude.json',
+    '.claude/settings.json', '.claude/settings.local.json', 'terraform.tfstate', 'terraform.tfstate.backup',
+    '.env-prod', '.env_prod', 'env.local', '.vault-token', '.dockercfg', 'kubeconfig', 'secrets.py', '_netrc',
+    'kaggle (1).json', 'credentials (2).json', 'token (1).json']) {
+    await write(name, 'secret');
+    await assert.rejects(readProjectTool(directory, 'project_read_file', { path: name }), /bí mật/, name);
+  }
+  for (const name of ['.env-example', '.env_sample', 'tokenizer.json', 'tokens.json', 'src/token.ts', 'locales/en/auth.json',
+    'src/credentials/form.ts', '.gitignore', '.github/workflows/ci.yml', '.claude/plans/a.md', 'env.d.ts', 'config.json']) {
+    await write(name, 'safe');
+    assert.equal((await readProjectTool(directory, 'project_read_file', { path: name })).text, 'safe', name);
+  }
+});
+
+test('a private key is refused whatever its file is called, text that only names one is not', async t => {
+  const { directory } = await fixture(t);
+  const body = 'MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSj'.repeat(3);
+  const marker = kind => `-----BEGIN ${kind}PRIVATE KEY-----`;
+  const keys = {
+    'my-project-1a2b3c.json': JSON.stringify({ type: 'service_account', private_key: `${marker('')}\n${body}\n` }),
+    'deploy.txt': `${marker('OPENSSH ')}\n${body}\n`,
+    'locked.txt': `${marker('RSA ')}\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,00\n\n${body}\n`,
+  };
+  for (const [name, content] of Object.entries(keys)) {
+    await writeFile(path.join(directory, name), content);
+    await assert.rejects(readProjectTool(directory, 'project_read_file', { path: name }), /bí mật/, name);
+  }
+  // A commit ID close to the marker is not a key.
+  await writeFile(path.join(directory, 'check.py'), `if key.startswith('${marker('')}'):  # since ${'0a'.repeat(20)}\n    raise ValueError('no keys')\n`);
+  assert.match((await readProjectTool(directory, 'project_read_file', { path: 'check.py' })).text, /no keys/);
+});
+
+test('a credential folder cannot be the project itself, a Codex worktree can', async t => {
+  const { root } = await fixture(t);
+  for (const name of ['.ssh', '.aws', '.codex', '.Kube', '.config/gh', 'repo/.git', '.codex/worktrees/one/.codex']) {
+    const folder = path.join(root, name);
+    await mkdir(folder, { recursive: true });
+    await assert.rejects(projectDirectory(folder), /thông tin đăng nhập/, name);
+  }
+  if (process.platform !== 'win32') {
+    await symlink(path.join(root, '.ssh'), path.join(root, 'harmless'));
+    await assert.rejects(projectDirectory(path.join(root, 'harmless')), /thông tin đăng nhập/);
+  }
+  // A parent such as ~/.config is allowed, but the pair is still recognised below it.
+  await writeFile(path.join(root, '.config/gh/hosts.yml'), 'secret');
+  await assert.rejects(readProjectTool(path.join(root, '.config'), 'project_read_file', { path: 'gh/hosts.yml' }), /bí mật/);
+  const worktree = path.join(root, '.codex/worktrees/one');
+  await writeFile(path.join(worktree, 'main.py'), 'safe');
+  await writeFile(path.join(worktree, '.codex/auth.json'), 'secret');
+  assert.equal((await readProjectTool(worktree, 'project_read_file', { path: 'main.py' })).text, 'safe');
+  await assert.rejects(readProjectTool(worktree, 'project_read_file', { path: '.codex/auth.json' }), /bí mật/);
+});
+
+test('a secret inside an ordinary project file is hidden and the assistant is told', async t => {
+  const { directory } = await fixture(t);
+  await writeFile(path.join(directory, 'train.py'), 'password = "hunter2"\nepochs = 3\n');
+  const result = await readProjectTool(directory, 'project_read_file', { path: 'train.py' });
+  assert.equal(result.text, 'password = "[đã ẩn bí mật]"\nepochs = 3\n');
+  assert.equal(result.hiddenSecrets, 1);
+  await writeFile(path.join(directory, 'plain.py'), 'epochs = 3\n');
+  assert.deepEqual(await readProjectTool(directory, 'project_read_file', { path: 'plain.py' }), { path: 'plain.py', text: 'epochs = 3\n' });
+});

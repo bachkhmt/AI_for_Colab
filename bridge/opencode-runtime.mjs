@@ -3,7 +3,7 @@ import { mkdir, access, readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { createHash, randomUUID } from 'node:crypto';
 import path from 'node:path';
-import { createOpencodeClient } from '@opencode-ai/sdk/v2';
+import { createOpencodeClient } from '@opencode-ai/sdk/v2/client';
 import { dynamicTools } from './policy.mjs';
 import { createOpenCodeV2Client } from './opencode-v2-client.mjs';
 import { resolveMacExecutable, macosEnvironment } from './executables.mjs';
