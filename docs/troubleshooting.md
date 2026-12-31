@@ -12,6 +12,7 @@
 | Không đọc được danh sách MCP của Codex | Chạy `codex` trong Terminal để xem lỗi trong `config.toml`, hoặc cập nhật Codex CLI. Bridge không mở chat khi chưa chắc đã tắt được MCP server riêng của bạn. |
 | Có **Local** nhưng notebook chưa kết nối | Bấm **Kết nối notebook** và xem Colab có chờ xác nhận **Connect** không. Nếu hết thời gian, chọn **Thiết lập → Quyền kết nối Colab**, đặt **Local network access / Loopback network** thành **Allow**, rồi thử lại. |
 | Notebook không còn phản hồi | Bấm **Kết nối notebook** để tạo kết nối mới. |
+| Công thức trong notebook hiện ô vuông trên Mac | Colab trên macOS có thể không vẽ được chữ viết bằng `\mathcal`. Đổi thành `\mathscr`, ví dụ `$\mathscr{N}(\mu, \sigma^2)$`. |
 | Chrome không hiện Colab-Buddy | Kiểm tra tiện ích đã bật trong đúng hồ sơ Chrome. Mở notebook Colab trước khi bấm biểu tượng. |
 | Không tìm được `codex` hoặc `uv` | Mở lại terminal và kiểm tra bằng `which codex uv` (Windows: `where.exe codex.exe`, `where.exe uv.exe`). Nếu cài ở chỗ riêng, đặt [biến đường dẫn](installation.md#đường-dẫn-công-cụ-tùy-chỉnh). |
 | `thread … already has an active writer` | Một phiên Codex khác đang giữ quyền ghi chat. Bridge tự tạo nhánh từ phần lịch sử đã hoàn tất. Nếu lượt cũ còn chạy, chờ hoặc dừng nó rồi gửi lại. Đừng xóa file khóa. |
