@@ -814,7 +814,7 @@ $('chat-form').addEventListener('submit', async event => {
   // null clears an earlier choice; it is only needed when there is one.
   const effort = chosenEffort === null && !session.effort ? undefined : chosenEffort;
   if (files.length && !connection.supportsAttachments) {
-    error('Khởi động lại bridge bằng Start Codex Sidebar.cmd để gửi file đính kèm.');
+    error('Khởi động lại bridge (npm run restart:bridge; Windows: Start Codex Sidebar.cmd) để gửi file đính kèm.');
     return;
   }
   sending = true;

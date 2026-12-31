@@ -30,7 +30,7 @@ export class BridgeClient extends EventTarget {
     await new Promise((resolve, reject) => {
       const timer = setTimeout(() => { socket.close(); reject(new Error('Không kết nối được bridge trên máy bạn.')); }, 4000);
       socket.addEventListener('open', () => { clearTimeout(timer); resolve(); }, { once: true });
-      socket.addEventListener('error', () => { clearTimeout(timer); reject(new Error('Mở Start Codex Sidebar.cmd trên máy bạn rồi thử lại.')); }, { once: true });
+      socket.addEventListener('error', () => { clearTimeout(timer); reject(new Error('Chạy npm start tại thư mục dự án (Windows: mở Start Codex Sidebar.cmd) rồi thử lại.')); }, { once: true });
     });
     const capabilities = await this.request('auth', { token: this.token, capabilities: { workDelta: true, chatTabs: true, panelId } }, 5000);
     this.supportsAttachments = capabilities?.attachments === true;

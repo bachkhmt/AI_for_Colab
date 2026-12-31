@@ -42,6 +42,14 @@ test('venv path helpers support both Windows and macOS/Linux layouts', () => {
   assert.equal(venvExecutablePath('/state/venv-colab', 'colab-mcp', 'darwin'), path.join('/state/venv-colab', 'bin', 'colab-mcp'));
 });
 
+test('env specs ask uv for a Python the packages support, not whatever it finds first', () => {
+  // A Mac with only Apple's Python would otherwise get 3.9, which neither package accepts.
+  for (const platform of ['darwin', 'win32']) {
+    assert.equal(colabEnvSpec({ platform }).python, '>=3.13,<3.15');
+    assert.equal(antigravityEnvSpec({ platform }).python, '>=3.10');
+  }
+});
+
 test('ensurePythonEnv provisions once with isolated uv cache, writes marker, and reuses without invoking uv', async t => {
   const stateDir = await makeTempDir(t);
   const venvDir = path.join(stateDir, 'venv-colab');
@@ -65,6 +73,7 @@ test('ensurePythonEnv provisions once with isolated uv cache, writes marker, and
   assert.equal(calls[0].command, '/fake/uv');
   assert.equal(calls[0].args[0], 'venv');
   assert.ok(calls[0].args.includes('--no-cache'));
+  assert.equal(calls[0].args[calls[0].args.indexOf('--python') + 1], '>=3.13,<3.15');
   assert.equal(calls[1].args[0], 'pip');
   assert.equal(calls[1].args[1], 'install');
   assert.ok(calls[1].args.includes('--no-cache'));
@@ -175,7 +184,6 @@ test('concurrent in-process and cross-process ensurePythonEnv calls install only
     schemaVersion: 1,
     name: 'colab',
     ...colabEnvSpec(),
-    python: null,
     venvDir: path.resolve(venvDir2),
     pythonVersion: '3.12.9',
   }));
@@ -194,7 +202,6 @@ test('moving or renaming a venv directory triggers a clean rebuild instead of re
     schemaVersion: 1,
     name: 'colab',
     ...colabEnvSpec(),
-    python: null,
     venvDir: path.join(stateDir, 'old-location-venv'),
     pythonVersion: '3.12.9',
   }));
@@ -282,7 +289,6 @@ test('resolveAntigravityCommand reuses pre-provisioned venv-antigravity without 
     schemaVersion: 1,
     name: 'antigravity',
     ...antigravityEnvSpec(),
-    python: null,
     venvDir: path.resolve(venvDir),
     pythonVersion: '3.13.12',
   }));
