@@ -7,8 +7,9 @@
 | Thành phần | Phiên bản | Giấy phép | Nơi giữ thông báo gốc |
 | --- | --- | --- | --- |
 | [highlight.js](https://github.com/highlightjs/highlight.js) | 11.11.1 | BSD-3-Clause | `extension/vendor/highlightjs/LICENSE` và header trong `highlight.min.js` |
+| [KaTeX](https://github.com/KaTeX/KaTeX) (mã, CSS và phông woff2) | 0.19.6 | MIT | `extension/vendor/katex/LICENSE` |
 
-Giữ nguyên cả header bản minified và file LICENSE khi phân phối extension, ZIP hoặc bản sửa đổi. Không dùng tên tác giả/thành phần để ngụ ý bảo chứng. Không có logo, font hay thư viện giao diện bên ngoài khác được bundle trong extension hiện tại.
+`katex.min.css` chỉ khác bản gốc ở chỗ bỏ các đường dẫn phông woff và ttf không dùng. Giữ nguyên cả header bản minified và các file LICENSE khi phân phối extension, ZIP hoặc bản sửa đổi. Không dùng tên tác giả/thành phần để ngụ ý bảo chứng. Không có thư viện giao diện bên ngoài khác được bundle trong extension hiện tại.
 
 ## Dependency tải qua npm
 

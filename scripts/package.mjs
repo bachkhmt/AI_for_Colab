@@ -9,7 +9,7 @@ const extension = (await readdir(path.join(root, 'extension'), { withFileTypes: 
 const source = ['package.json', 'package-lock.json', 'README.md', 'THIRD_PARTY_NOTICES.md', 'Start Codex Sidebar.cmd', 'Stop Codex Sidebar.cmd',
   'Install Bridge Autostart.cmd', 'Uninstall Bridge Autostart.cmd',
   'bridge',
-  'scripts', 'tests', 'docs', 'extension/vendor/highlightjs', 'extension/icons', ...extension];
+  'scripts', 'tests', 'docs', 'extension/vendor', 'extension/icons', ...extension];
 const target = path.join(root, 'dist/colab-codex-sidebar.zip');
 await mkdir(path.dirname(target), { recursive: true });
 const tool = process.platform === 'win32' ? 'tar.exe' : 'bsdtar';
