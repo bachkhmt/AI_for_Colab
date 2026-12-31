@@ -152,7 +152,7 @@ export class AntigravityRuntime extends NotebookMcpRuntime {
     if (method === 'turn/start') {
       if (this.turn) throw new Error('Antigravity đang trả lời.');
       const parts = antigravityParts(params.input);
-      if (!antigravityCredentials(this.env)) throw new Error('Chưa có thông tin xác thực Antigravity. Đặt GEMINI_API_KEY (hoặc GOOGLE_GENAI_USE_VERTEXAI) rồi khởi động lại bridge.');
+      if (!antigravityCredentials(this.env)) throw new Error('Chưa có thông tin xác thực Antigravity. Đặt GEMINI_API_KEY (hoặc GOOGLE_GENAI_USE_VERTEXAI) rồi khởi động lại bridge (trên macOS: chạy npm start từ Terminal đã đặt biến này).');
       if (params.effort !== undefined && !EFFORTS.includes(params.effort)) throw new Error('Mức effort Antigravity không hợp lệ.');
       const id = randomUUID();
       const turn = this.turn = { id, itemId: `${id}:message`, text: '', interrupted: false };

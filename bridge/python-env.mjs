@@ -19,6 +19,10 @@ export const COLAB_MAC_ARM_CONSTRAINTS = [
 // the user's notebook and API key. On macOS, Gatekeeper also re-checks every new native library.
 export const PACKAGES_EXCLUDE_NEWER = '2026-12-18T00:00:00Z';
 export const ANTIGRAVITY_PACKAGE = 'google-antigravity==0.1.24';
+// Without a request, uv venv takes the first Python it finds, which on a Mac can be Apple's 3.9.
+// colab-mcp needs 3.13+, and its pinned resolution predates 3.15. uv downloads one if none fits.
+export const COLAB_PYTHON_REQUEST = '>=3.13,<3.15';
+export const ANTIGRAVITY_PYTHON_REQUEST = '>=3.10';
 export const SPEC_MARKER_FILE = '.installed-spec.json';
 export const SPEC_SCHEMA_VERSION = 1;
 
@@ -40,6 +44,7 @@ export function colabEnvSpec({ platform = process.platform, arch = process.arch 
   return {
     name: 'colab',
     packages: [COLAB_PACKAGE],
+    python: COLAB_PYTHON_REQUEST,
     constraints: platform === 'darwin' && arch === 'arm64' ? [...COLAB_MAC_ARM_CONSTRAINTS] : [],
     excludeNewer: PACKAGES_EXCLUDE_NEWER,
     platform,
@@ -51,6 +56,7 @@ export function antigravityEnvSpec({ platform = process.platform, arch = process
   return {
     name: 'antigravity',
     packages: [ANTIGRAVITY_PACKAGE],
+    python: ANTIGRAVITY_PYTHON_REQUEST,
     constraints: [],
     excludeNewer: PACKAGES_EXCLUDE_NEWER,
     platform,
