@@ -31,13 +31,13 @@ test('other platforms install pinned COLAB_PACKAGE without macOS constraints', (
   const winSpec = colabEnvSpec({ platform: 'win32', arch: 'x64' });
   assert.deepEqual(winSpec.packages, [COLAB_PACKAGE]);
   assert.deepEqual(winSpec.constraints, []);
-  assert.equal(winSpec.excludeNewer, null);
+  assert.match(winSpec.excludeNewer, /^\d{4}-\d{2}-\d{2}T/, 'dependencies are fixed on every platform');
   assert.deepEqual(
     buildUvVenvArgs('C:\\state\\venv-colab'),
     ['venv', '--clear', '--no-cache', '--no-progress', 'C:\\state\\venv-colab'],
   );
   assert.deepEqual(
     buildUvPipInstallArgs('C:\\state\\venv-colab\\Scripts\\python.exe', winSpec),
-    ['pip', 'install', '--python', 'C:\\state\\venv-colab\\Scripts\\python.exe', '--no-cache', '--no-progress', COLAB_PACKAGE],
+    ['pip', 'install', '--python', 'C:\\state\\venv-colab\\Scripts\\python.exe', '--no-cache', '--no-progress', '--exclude-newer', winSpec.excludeNewer, COLAB_PACKAGE],
   );
 });

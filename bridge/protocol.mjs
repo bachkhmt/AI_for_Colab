@@ -27,7 +27,8 @@ export class JsonProcess extends EventEmitter {
     child.on('error', error => { this.closed = true; this.fail(error); });
     child.on('exit', (code, signal) => {
       this.closed = true;
-      this.fail(new Error(`Process exited (${code ?? signal}). ${this.stderr.slice(-1200)}`));
+      // stderr can quote configuration or credentials. Callers that know their process may read it from here.
+      this.fail(Object.assign(new Error(`Process exited (${code ?? signal}).`), { code: 'PROCESS_EXITED' }));
       this.emit('exit', code);
     });
   }
@@ -66,6 +67,6 @@ export class JsonProcess extends EventEmitter {
     const timer = setTimeout(() => this.child.kill(), 1500);
     timer.unref();
     this.child.once('exit', () => clearTimeout(timer));
-    this.fail(new Error('Closed'));
+    this.fail(Object.assign(new Error('Closed'), { code: 'CLOSED' }));
   }
 }

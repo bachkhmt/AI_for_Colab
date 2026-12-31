@@ -1,5 +1,5 @@
 import { spawn } from 'node:child_process';
-import { readFile, mkdir, readdir, stat } from 'node:fs/promises';
+import { mkdir, readdir, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { EventEmitter } from 'node:events';
@@ -18,18 +18,17 @@ import { AntigravityRuntime, antigravityCommand, resolveAntigravityCommand } fro
 import {
   COLAB_PACKAGE,
   COLAB_MAC_ARM_CONSTRAINTS,
-  COLAB_MAC_EXCLUDE_NEWER,
   colabEnvSpec,
   ensureColabPythonEnv,
   findUvExecutable,
 } from './python-env.mjs';
 import { createHash } from 'node:crypto';
 import { resolveMacExecutable } from './executables.mjs';
-import { checkProjectDirectory, clip, listProjectChats, projectCodexConfig, projectDirectory, projectTools, readProjectTool, readProjectTranscript } from './project-chat.mjs';
+import { checkProjectDirectory, clip, listProjectChats, projectCodexConfig, projectDirectory, projectTools, readProjectTool, readProjectTranscript, untrustedProjects } from './project-chat.mjs';
 import { claudeConfigDirectory, listClaudeChats, readClaudeTranscript } from './claude-history.mjs';
 import { copyHandoffMessages, recordTurnOutcome, createHandoff, handoffContext, handoffTools, isHandoffTool, callHandoffTool } from './handoff.mjs';
 
-export { COLAB_PACKAGE, COLAB_MAC_ARM_CONSTRAINTS, COLAB_MAC_EXCLUDE_NEWER, colabEnvSpec };
+export { COLAB_PACKAGE, COLAB_MAC_ARM_CONSTRAINTS, colabEnvSpec };
 export function colabWorkerArguments(root) {
   return [path.join(root, 'bridge/colab_worker.py')];
 }
@@ -96,37 +95,36 @@ export async function findExecutable(name) {
   return name;
 }
 
-async function isolatedOverrides() {
-  const configPath = path.join(process.env.CODEX_HOME || path.join(homedir(), '.codex'), 'config.toml');
-  let config = '';
-  try { config = await readFile(configPath, 'utf8'); } catch (error) { if (error.code !== 'ENOENT') throw error; }
-  const overrides = ['notify=[]', 'features.shell_tool=false', 'features.multi_agent=false'];
-  // Disable unrelated integrations in this child only. Never modify global config.
-  for (const match of config.matchAll(/^\[mcp_servers\.([^\].]+)\]\s*$/gm)) overrides.push(`mcp_servers.${match[1]}.enabled=false`);
-  for (const match of config.matchAll(/^\[plugins\.([^\]]+)\]\s*$/gm)) {
-    if (!match[1].includes('.mcp_servers.')) overrides.push(`plugins.${match[1]}.enabled=false`);
-  }
-  return overrides.flatMap(value => ['-c', value]);
-}
+// Disable unrelated integrations in this child only. Never modify global config.
+const ISOLATED_CODEX = ['notify=[]', 'features.shell_tool=false', 'features.multi_agent=false', 'features.plugins=false', 'features.apps=false'];
 
 export { PROVIDERS, PROJECT_PROVIDERS };
 
 export class CodexRuntime extends EventEmitter {
+  constructor({ command = async () => ({ command: await findExecutable('codex'), args: [] }) } = {}) { super(); this.command = command; this.closes = 0; }
+
   async start() {
     if (this.starting) return this.starting;
     if (this.initialized && this.rpc && !this.rpc.closed) return this;
     this.starting = (async () => {
-      const command = await findExecutable('codex');
+      const closes = this.closes;
+      const { command, args } = await this.command();
+      if (closes !== this.closes) throw new Error('Đã hủy khởi động Codex.');
       const env = { ...process.env };
       // This is its own client, not a child agent of the desktop conversation.
       delete env.CODEX_THREAD_ID;
       delete env.CODEX_INTERNAL_ORIGINATOR_OVERRIDE;
-      const child = spawn(command, ['app-server', '--listen', 'stdio://', ...await isolatedOverrides()], { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env });
-      this.rpc = new JsonProcess(child);
-      this.rpc.on('message', message => this.emit('message', message));
-      this.rpc.on('exit', code => { this.initialized = false; this.emit('exit', code); });
-      await this.rpc.request('initialize', { clientInfo: { name: 'colab_codex_sidebar', title: 'Colab Codex Sidebar', version: '0.1.0' }, capabilities: { experimentalApi: true } });
-      this.rpc.notify('initialized');
+      const child = spawn(command, [...args, 'app-server', '--listen', 'stdio://', ...ISOLATED_CODEX.flatMap(value => ['-c', value])],
+        { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env });
+      const rpc = this.rpc = new JsonProcess(child);
+      rpc.on('message', message => this.emit('message', message));
+      rpc.on('exit', code => {
+        // A replaced process may end after its successor has started.
+        if (this.rpc !== rpc) return;
+        this.initialized = false; this.emit('exit', code);
+      });
+      await this.call('initialize', { clientInfo: { name: 'colab_codex_sidebar', title: 'Colab Codex Sidebar', version: '0.1.0' }, capabilities: { experimentalApi: true } });
+      rpc.notify('initialized');
       this.initialized = true;
       return this;
     })();
@@ -134,8 +132,31 @@ export class CodexRuntime extends EventEmitter {
     catch (error) { this.rpc?.close(); throw error; }
     finally { this.starting = null; }
   }
-  async request(method, params, timeout) { await this.start(); return this.rpc.request(method, params, timeout); }
-  close() { this.rpc?.close(); }
+  async call(method, params, timeout) {
+    try { return await this.rpc.request(method, params, timeout); }
+    catch (error) {
+      if (error.code !== 'PROCESS_EXITED') throw error;
+      throw Object.assign(new Error('Codex đã thoát. Chạy codex trong Terminal để xem lỗi; nguyên nhân thường gặp là config.toml sai.', { cause: error }), { code: error.code });
+    }
+  }
+  // Codex starts MCP servers per thread and rereads config.toml each time. Naming the servers through
+  // Codex covers every way of writing them, and reading the configuration does not start one.
+  async withoutMcpServers(params) {
+    const config = await this.call('config/read', { includeLayers: false }, 15_000).then(result => result?.config, error => {
+      // Text codes are the bridge's own errors. A reply from Codex is not quoted: it can repeat
+      // a line of the configuration, which may hold a token.
+      if (typeof error.code === 'string') throw error;
+    });
+    if (!config || typeof config !== 'object') throw new Error('Không đọc được danh sách MCP của Codex nên chưa mở chat. Kiểm tra config.toml của Codex hoặc cập nhật Codex CLI rồi thử lại.');
+    const names = Object.keys(config.mcp_servers || {});
+    return names.length ? { ...params, config: { ...params.config, mcp_servers: Object.fromEntries(names.map(name => [name, { enabled: false }])) } } : params;
+  }
+  async request(method, params, timeout) {
+    await this.start();
+    if (['thread/start', 'thread/resume', 'thread/fork'].includes(method)) params = await this.withoutMcpServers(params);
+    return this.call(method, params, timeout);
+  }
+  close() { this.closes++; this.rpc?.close(); }
 }
 
 export class ColabWorker extends EventEmitter {
@@ -957,10 +978,11 @@ export class SidebarService extends EventEmitter {
     const imported = project && !session.handoff ? session.messages.filter(message => message.imported).map(({ role, text }) => ({ role, text })) : [];
     const importedContext = session.handoff ? handoffContext(session.handoff) : imported.length
       ? `Earlier user and assistant messages from a separate ${PROVIDERS[this.provider(session)]} chat, provided as historical context only:\n${JSON.stringify(imported)}` : undefined;
+    const workspace = path.join(this.stateDir, 'workspace');
     const params = {
-      cwd: project || path.join(this.stateDir, 'workspace'), sandbox: 'read-only', approvalPolicy: 'never',
+      cwd: project || workspace, sandbox: 'read-only', approvalPolicy: 'never',
       ...(process.env.COLAB_CODEX_EPHEMERAL === '1' ? { ephemeral: true } : {}),
-      ...(project && codex ? { config: projectCodexConfig(project) } : {}),
+      ...(codex ? { config: project ? projectCodexConfig(project) : { projects: { ...untrustedProjects(workspace), ...untrustedProjects(await realpath(workspace).catch(() => workspace)) } } } : {}),
       // Every runtime takes the shared memory here; only Codex's own app-server needs a separate call below.
       ...(!codex ? { importedContext, hasAnswers: session.messages.some(message => message.role === 'assistant' && !message.imported) } : {}),
       developerInstructions: this.chatInstructions(session),

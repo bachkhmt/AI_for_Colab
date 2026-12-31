@@ -15,10 +15,10 @@ export const COLAB_MAC_ARM_CONSTRAINTS = [
   'pyyaml!=6.0.4',
   'cffi!=2.1.1',
 ];
-// Gatekeeper re-checks native libraries in every new environment launched under Chrome.
-// A fixed resolution keeps reusing the approved packages instead of rebuilding on each release.
-export const COLAB_MAC_EXCLUDE_NEWER = '2026-12-18T00:00:00Z';
-export const ANTIGRAVITY_PACKAGE = 'google-antigravity';
+// Later releases, also of indirect dependencies, are ignored until this date is raised. They run with
+// the user's notebook and API key. On macOS, Gatekeeper also re-checks every new native library.
+export const PACKAGES_EXCLUDE_NEWER = '2026-12-18T00:00:00Z';
+export const ANTIGRAVITY_PACKAGE = 'google-antigravity==0.1.24';
 export const SPEC_MARKER_FILE = '.installed-spec.json';
 export const SPEC_SCHEMA_VERSION = 1;
 
@@ -41,7 +41,7 @@ export function colabEnvSpec({ platform = process.platform, arch = process.arch 
     name: 'colab',
     packages: [COLAB_PACKAGE],
     constraints: platform === 'darwin' && arch === 'arm64' ? [...COLAB_MAC_ARM_CONSTRAINTS] : [],
-    excludeNewer: platform === 'darwin' ? COLAB_MAC_EXCLUDE_NEWER : null,
+    excludeNewer: PACKAGES_EXCLUDE_NEWER,
     platform,
     arch,
   };
@@ -52,7 +52,7 @@ export function antigravityEnvSpec({ platform = process.platform, arch = process
     name: 'antigravity',
     packages: [ANTIGRAVITY_PACKAGE],
     constraints: [],
-    excludeNewer: null,
+    excludeNewer: PACKAGES_EXCLUDE_NEWER,
     platform,
     arch,
   };

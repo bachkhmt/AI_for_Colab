@@ -1,8 +1,9 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
 import { randomBytes } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import path from 'node:path';
 import { ensureAntigravityPythonEnv, ensureColabPythonEnv, venvExecutablePath } from '../bridge/python-env.mjs';
+import { protectInstallation, writePrivate } from '../bridge/private-files.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const stateDir = process.env.COLAB_CODEX_STATE_DIR || path.join(root, '.state');
@@ -11,14 +12,15 @@ const skipVenv = args.has('--skip-venv') || process.env.COLAB_CODEX_SKIP_VENV ==
 const includeAntigravity = args.has('--antigravity');
 
 await mkdir(stateDir, { recursive: true, mode: 0o700 });
+for (const error of await protectInstallation(root, stateDir)) console.warn('Could not restrict access: ' + error.message);
 let config;
 try { config = JSON.parse(await readFile(path.join(stateDir, 'config.json'), 'utf8')); }
 catch (error) {
   if (error.code !== 'ENOENT') throw error;
   config = { port: 8766, token: randomBytes(32).toString('hex') };
-  await writeFile(path.join(stateDir, 'config.json'), JSON.stringify(config, null, 2), { mode: 0o600 });
+  await writePrivate(path.join(stateDir, 'config.json'), JSON.stringify(config, null, 2));
 }
-await writeFile(path.join(root, 'extension/local-config.js'), `// Generated locally; contains a bridge pairing secret, never an OpenAI token.\nwindow.COLAB_CODEX_CONFIG = ${JSON.stringify({ port: config.port, token: config.token })};\n`, { mode: 0o600 });
+await writePrivate(path.join(root, 'extension/local-config.js'), `// Generated locally; contains a bridge pairing secret, never an OpenAI token.\nwindow.COLAB_CODEX_CONFIG = ${JSON.stringify({ port: config.port, token: config.token })};\n`);
 
 if (!skipVenv) {
   console.log('Preparing persistent Colab Python virtualenv...');
@@ -43,7 +45,7 @@ if (!skipVenv) {
       timeout: 30000,
     },
   };
-  await writeFile(mcpConfigPath, JSON.stringify(mcpConfig, null, 2) + '\n', { mode: 0o600 });
+  await writePrivate(mcpConfigPath, JSON.stringify(mcpConfig, null, 2) + '\n');
   console.log(`Updated MCP config: ${mcpConfigPath} -> ${colabMcpBinary}`);
 
   if (includeAntigravity) {

@@ -3,6 +3,7 @@ import { constants } from 'node:fs';
 import { lstat, open, opendir, realpath, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
+import { hasPrivateKey, isSecretDirectory, isSecretFile, redactSecrets } from './secrets.mjs';
 
 // Limits for listing and copying earlier chats, shared by every provider.
 export const CHAT_LIMIT = 24;
@@ -35,6 +36,7 @@ export async function projectDirectory(value) {
   if (resolved === path.parse(resolved).root || inside(resolved, home)) {
     throw new Error('Thư mục này quá rộng. Chọn đúng thư mục của một dự án.');
   }
+  if (isSecretDirectory(resolved)) throw new Error('Thư mục này chứa thông tin đăng nhập. Chọn đúng thư mục của một dự án.');
   return resolved;
 }
 
@@ -91,41 +93,31 @@ export async function readProjectTranscript(codex, directory, threadId) {
   return messages.reverse();
 }
 
-export function projectCodexConfig(directory) {
-  // Prevent trusted ancestor settings from enabling MCP servers in the sidebar.
+// Prevent trusted ancestor settings from enabling MCP servers in the sidebar.
+export function untrustedProjects(directory) {
   const projects = Object.create(null);
   for (let current = directory; ; current = path.dirname(current)) {
     projects[current] = { trust_level: 'untrusted' };
     if (current === path.dirname(current)) break;
   }
-  return { projects, features: { hooks: false, plugins: false, shell_tool: false, multi_agent: false, multi_agent_v2: false },
+  return projects;
+}
+
+export function projectCodexConfig(directory) {
+  return { projects: untrustedProjects(directory), features: { hooks: false, plugins: false, shell_tool: false, multi_agent: false, multi_agent_v2: false },
     agents: { enabled: false }, web_search: 'disabled' };
 }
 
 export const projectTools = [
   { type: 'function', name: 'project_list_files', description: 'List files in a directory inside the selected read-only project. Use . for the project root.',
     inputSchema: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'], additionalProperties: false } },
-  { type: 'function', name: 'project_read_file', description: 'Read a UTF-8 text file up to 64 KiB inside the selected read-only project. Paths are relative to its root.',
+  { type: 'function', name: 'project_read_file', description: 'Read a UTF-8 text file up to 64 KiB inside the selected read-only project. Paths are relative to its root. Secret values are replaced with [đã ẩn bí mật]; hiddenSecrets counts them.',
     inputSchema: { type: 'object', properties: { path: { type: 'string' } }, required: ['path'], additionalProperties: false } },
 ];
 
 function inside(directory, target) {
   const relative = path.relative(directory, target);
   return !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep);
-}
-
-const SECRET_SEGMENTS = new Set(['.ssh', '.aws', '.gnupg', '.codex', '.kube', '.docker', '.azure', '.gcloud']);
-const SECRET_PAIRS = new Set(['.config/gh', '.config/gcloud', '.config/op']);
-const SECRET_FILES = ['.netrc', '.npmrc', '.pypirc', '.git-credentials', '.pgpass', '.envrc', '.htpasswd'];
-function isSecretPath(relativeTarget) {
-  const segments = relativeTarget.split(path.sep).map(segment => segment.toLowerCase());
-  if (segments.some(segment => SECRET_SEGMENTS.has(segment))) return true;
-  if (segments.some((segment, index) => SECRET_PAIRS.has(segment + '/' + segments[index + 1]))) return true;
-  const name = segments.at(-1);
-  if (/\.(example|sample|template)$/.test(name)) return false;
-  if (SECRET_FILES.includes(name) || /^id_(rsa|dsa|ed25519|ecdsa)/.test(name) || /\.(pem|key|p12|pfx|jks|keystore|ppk|tfvars)$/.test(name)) return true;
-  if (/(^|[._-])(secrets?|credentials?)\.(json|ya?ml|toml|ini|env|txt|xml|properties|conf)$/.test(name) || /^service[-_]?account.*\.json$/.test(name)) return true;
-  return name === '.env' || name.startsWith('.env.') || name.endsWith('.env');
 }
 
 export async function readProjectTool(directory, tool, argumentsValue, privatePaths = []) {
@@ -135,6 +127,8 @@ export async function readProjectTool(directory, tool, argumentsValue, privatePa
   if (typeof relative !== 'string' || !relative || relative.length > 4096 || relative.includes('\0') || path.isAbsolute(relative) || path.parse(relative).root) {
     throw new Error('Nhập đường dẫn tương đối trong dự án.');
   }
+  // On Windows, a colon names another stream of a file, which the name rules would not recognise.
+  if (process.platform === 'win32' && relative.includes(':')) throw new Error('Đường dẫn dự án không được có dấu hai chấm.');
   await checkProjectDirectory(directory);
   const requested = path.resolve(directory, relative);
   if (!inside(directory, requested)) throw new Error('Đường dẫn nằm ngoài dự án.');
@@ -161,8 +155,7 @@ export async function readProjectTool(directory, tool, argumentsValue, privatePa
     }
     return { path: relative, entries, truncated: count > ENTRY_LIMIT };
   }
-  // Personal Claude settings can hold tokens, also when the project is the .claude folder itself.
-  if (isSecretPath(path.relative(directory, target)) || /[\\/]\.claude[\\/]settings\.local\.json$/i.test(target)) throw new Error('File này có thể chứa bí mật nên không được đọc.');
+  if (isSecretFile(target)) throw new Error('File này có thể chứa bí mật nên không được đọc.');
   const before = await lstat(target);
   if (!before.isFile() || before.size > FILE_LIMIT) throw new Error('Chỉ đọc được file văn bản thông thường tối đa 64 KiB.');
   const handle = await open(target, constants.O_RDONLY | (constants.O_NOFOLLOW || 0) | (constants.O_NONBLOCK || 0));
@@ -176,6 +169,9 @@ export async function readProjectTool(directory, tool, argumentsValue, privatePa
     if (bytesRead > FILE_LIMIT) throw new Error('File vượt giới hạn 64 KiB.');
     const bytes = buffer.subarray(0, bytesRead);
     if (bytes.includes(0)) throw new Error('File không phải văn bản UTF-8.');
-    return { path: relative, text: new TextDecoder('utf-8', { fatal: true }).decode(bytes) };
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    if (hasPrivateKey(text)) throw new Error('File này có thể chứa bí mật nên không được đọc.');
+    const safe = redactSecrets(text);
+    return { path: relative, text: safe.text, ...(safe.count ? { hiddenSecrets: safe.count } : {}) };
   } finally { await handle.close(); }
 }
