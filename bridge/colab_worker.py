@@ -64,6 +64,8 @@ class SidebarWebSocketServer(colab_session.ColabWebSocketServer):
         try:
             await super()._connection_handler(websocket)
         finally:
+            if self.close_code is None:
+                self.close_code = websocket.close_code
             self.disconnected.set()
 
 
@@ -112,6 +114,17 @@ async def dispatch(client, method, params):
     raise ValueError(f"Unsupported method: {method}")
 
 
+def disconnect_code(server):
+    return "COLAB_OUTPUT_DISCONNECTED" if server.close_code == 1009 else "COLAB_DISCONNECTED"
+
+
+async def report_disconnect(server, requests):
+    """Tell the bridge at once, after the calls that were open have been answered."""
+    await server.disconnected.wait()
+    await asyncio.gather(*requests, return_exceptions=True)
+    emit({"method": "disconnected", "params": {"code": disconnect_code(server)}})
+
+
 async def handle(client, server, line):
     """Answer one request. Requests run independently, so a long cell never blocks a read."""
     request_id = None
@@ -124,8 +137,7 @@ async def handle(client, server, line):
         else:
             emit({"id": request_id, "result": result})
     except ColabBrowserDisconnected:
-        code = "COLAB_OUTPUT_DISCONNECTED" if server.close_code == 1009 else "COLAB_DISCONNECTED"
-        emit({"id": request_id, "error": {"code": code, "message": "Colab browser WebSocket closed."}})
+        emit({"id": request_id, "error": {"code": disconnect_code(server), "message": "Colab browser WebSocket closed."}})
     except Exception as error:
         emit({"id": request_id, "error": {"message": str(error)}})
 
@@ -151,12 +163,14 @@ async def main():
         async with Client(server) as client:
             emit({"method": "ready", "params": {}})
             requests = set()
+            watcher = asyncio.create_task(report_disconnect(proxy.wss, requests))
             try:
                 while line := await asyncio.to_thread(sys.stdin.readline):
                     task = asyncio.create_task(handle(client, proxy.wss, line))
                     requests.add(task)
                     task.add_done_callback(requests.discard)
             finally:
+                watcher.cancel()
                 for task in requests:
                     task.cancel()
                 await asyncio.gather(*requests, return_exceptions=True)

@@ -26,7 +26,7 @@ const streamingMessages = new WeakSet();
 const drafts = new Map();
 const activeChats = new Map();
 let changingChat = false;
-let projectLookup, choosingFolder = false;
+let projectLookup, choosingFolder = false, openingDesktop = false;
 let sessionConnection;
 const pendingRenders = new Set();
 const workRefreshes = new Map();
@@ -48,6 +48,8 @@ const voice = new VoiceInput({ prompt: $('prompt'), onChange: updateVoice, onEnd
 let voiceRequest, microphoneWindow;
 let workingTimer, workingSince, lastDeltaAt = 0;
 let lastHandoffKey = '', handoffDismissed = false;
+// The lost connection the user was warned about, and the one they chose to send without.
+let warnedConnection, acceptedConnection;
 
 function identity(url) {
   try { const value = new URL(url); return value.origin === 'https://colab.research.google.com' && /^\/(drive|github|gist|notebooks)\/.+/.test(value.pathname) ? value.origin + value.pathname : null; } catch { return null; }
@@ -281,6 +283,7 @@ function updateSendButton() {
   const disabled = Boolean(!isReady() || sending || modelsLoading || (provider() !== 'codex' && !models.length) ||
     session?.busy || session?.pendingTools || (!attachments.length && !$('prompt').value.trim()));
   if (button.disabled !== disabled) button.disabled = disabled;
+  if ($('notice-send').disabled !== disabled) $('notice-send').disabled = disabled;
 }
 
 function updateVoice() {
@@ -357,8 +360,30 @@ function updateWorking() {
   workingTimer = setTimeout(updateWorking, 1000);
 }
 
+// A new disconnect is a new connection state, so an earlier "send anyway" no longer covers it.
+function lostConnection() {
+  return session && !session.connected ? `${session.key}:${session.lastDisconnect?.at ?? ''}` : null;
+}
+function disconnectTime(at) {
+  const time = new Date(at), today = time.toDateString() === new Date().toDateString();
+  return time.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }) + (today ? '' : ` ngày ${time.getDate()}/${time.getMonth() + 1}`);
+}
+function updateNotebookNotice(ready) {
+  const lost = lostConnection(), warned = lost !== null && warnedConnection === lost, last = session?.lastDisconnect;
+  if (session?.connected) warnedConnection = acceptedConnection = undefined;
+  const hidden = !client?.connected || lost === null || connecting || acceptedConnection === lost || !(warned || last);
+  $('notebook-notice').hidden = hidden;
+  if (hidden) return;
+  const text = (last ? `Notebook đã ngắt lúc ${disconnectTime(last.at)}: ${last.reason}.` : 'Notebook chưa kết nối.') +
+    (warned ? ' Tin nhắn chưa được gửi vì trợ lý sẽ không đọc hay chạy được cell.' : '');
+  if ($('notebook-notice-text').textContent !== text) $('notebook-notice-text').textContent = text;
+  $('notice-connect').disabled = !ready || session.busy || session.pendingTools;
+  $('notice-send').hidden = !warned;
+}
+
 function updateControls() {
   const ready = isReady();
+  updateNotebookNotice(ready);
   updateWorking();
   updateSendButton();
   $('send').hidden = !!session?.busy;
@@ -374,6 +399,10 @@ function updateControls() {
     onSelect: id => { if (id !== session?.chatId) changeChat('chat/select', id); },
     onClose: client?.supportsChatClose ? closeChat : undefined,
   });
+  // Copied messages belong to another chat; this one has a Claude session after its own first answer.
+  $('open-claude-desktop').hidden = !client?.supportsClaudeDesktop || provider() !== 'claude' || !session?.threadId ||
+    !session.messages?.some(message => message.role === 'assistant' && !message.imported);
+  $('open-claude-desktop').disabled = !ready || openingDesktop || sending || connecting || session?.busy || session?.pendingTools;
   $('provider-status-icon').innerHTML = providerIconMarkup(provider());
   const targets = session && !blankActive ? handoffTargets() : [];
   $('handoff-toggle').hidden = !targets.length;
@@ -802,6 +831,8 @@ $('chat-form').addEventListener('submit', async event => {
   event.preventDefault();
   if ($('send').disabled) return;
   endVoice();
+  const lost = lostConnection();
+  if (lost !== null && acceptedConnection !== lost) { warnedConnection = lost; updateControls(); return; }
   const prompt = $('prompt');
   const draft = prompt.value;
   const key = notebook.key;
@@ -960,6 +991,8 @@ $('connect-notebook').addEventListener('click', async () => {
   try { await requestChat('connect', {}, CONNECTION_REQUEST_TIMEOUT_MS); } catch (err) { error(err.message); }
   finally { connecting = false; updateControls(); }
 });
+$('notice-connect').addEventListener('click', () => $('connect-notebook').click());
+$('notice-send').addEventListener('click', () => { acceptedConnection = lostConnection(); updateControls(); $('chat-form').requestSubmit(); });
 $('stop').addEventListener('click', async () => { try { await requestChat('interrupt'); } catch (err) { error(err.message); } });
 async function changeChat(method, targetChatId, params = {}) {
   const connection = client, key = notebook?.key;
@@ -1036,6 +1069,17 @@ document.addEventListener('keydown', event => {
   event.preventDefault();
   showHandoffPanel(false);
   $('handoff-toggle').focus();
+});
+$('open-claude-desktop').addEventListener('click', async () => {
+  const connection = client, key = notebook?.key;
+  openingDesktop = true; updateControls();
+  try {
+    $('error').hidden = true;
+    await requestChat('claude/desktop', { notebookKey: key }, 40_000);
+    // The app does not report back, so this says what was done, not that the chat is showing.
+    if (client === connection && notebook?.key === key) activity('Đã chuyển sang Claude desktop');
+  } catch (err) { if (client === connection && notebook?.key === key) error(err.message); }
+  finally { openingDesktop = false; updateControls(); }
 });
 $('project-scope').addEventListener('click', () => {
   if ($('project-toggle').hidden || $('project-toggle').disabled) return;

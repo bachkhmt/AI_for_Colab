@@ -9,19 +9,24 @@ const modeFile = ['../../../fake-mode', '../../fake-mode'].find(file => existsSy
 const mode = modeFile ? readFileSync(modeFile, 'utf8') : '';
 const configPath = value('--mcp-config');
 const server = configPath && JSON.parse(readFileSync(configPath, 'utf8')).mcpServers.notebook;
-const sessionId = value('--resume') || value('--session-id');
+// A fork reads another session's file and writes under a new ID in the current folder.
+const forked = args.includes('--fork-session') && value('--resume');
+const sessionId = forked ? value('--session-id') : value('--resume') || value('--session-id');
 const transcript = path.resolve(`transcript-${sessionId}.json`);
 appendFileSync('launches.jsonl', JSON.stringify({ args, configMode: configPath && statSync(configPath).mode & 0o777, env: {
   CLAUDECODE: process.env.CLAUDECODE, CLAUDE_CODE_SESSION_ID: process.env.CLAUDE_CODE_SESSION_ID, ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
   MCP_TOOL_TIMEOUT: process.env.MCP_TOOL_TIMEOUT } }) + '\n');
 const out = message => process.stdout.write(JSON.stringify({ session_id: sessionId, ...message }) + '\n');
-if (value('--resume') && !existsSync(transcript)) {
+if (value('--resume') && !existsSync(forked || transcript)) {
   out({ type: 'result', subtype: 'error_during_execution', is_error: true, startup_failure_reason: 'resume_target_not_found',
     errors: ['No conversation found with session ID: ' + sessionId] });
   process.exit(1);
 }
+if (!value('--resume') && value('--session-id') && existsSync(transcript)) { process.stderr.write(`Error: Session ID ${sessionId} is already in use.`); process.exit(1); }
 if (mode === 'hang') process.on('SIGTERM', () => {});
-const history = existsSync(transcript) ? JSON.parse(readFileSync(transcript, 'utf8')) : [];
+const savedText = line => { const content = JSON.parse(line).message?.content; return typeof content === 'string' ? content : content?.map(part => part.text).join(''); };
+const history = forked ? readFileSync(forked, 'utf8').trim().split('\n').map(savedText).filter(Boolean)
+  : existsSync(transcript) ? JSON.parse(readFileSync(transcript, 'utf8')) : [];
 let sequence = 0, interrupted = false;
 async function tool(name, args = {}) {
   const response = await fetch(server.url, { method: 'POST', headers: { ...server.headers, 'Content-Type': 'application/json' },
@@ -54,7 +59,7 @@ async function prompt(content) {
   if (text === 'permission') { out({ type: 'control_request', request_id: 'p1', request: { subtype: 'can_use_tool', tool_name: 'Bash' } }); return; }
   if (text === 'image') { answer(JSON.stringify(content.find(part => part.type === 'image').source)); return; }
   if (text === 'history') { answer(history.join('|')); return; }
-  if (text.startsWith('project ')) { answer(await tool('project_read_file', { path: text.slice(8) })); return; }
+  if (text.startsWith('project ')) { out({ type: 'stream_event', event: { type: 'message_start', message: { id: 'tool-message' } }, parent_tool_use_id: null }); answer(await tool('project_read_file', { path: text.slice(8) })); return; }
   if (text === 'tools') {
     const response = await fetch(server.url, { method: 'POST', headers: { ...server.headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: ++sequence, method: 'tools/list' }) });
     answer((await response.json()).result.tools.map(item => item.name).join()); return;
@@ -72,6 +77,7 @@ createInterface({ input: process.stdin }).on('line', line => {
   if (message.type === 'user') { prompt(message.message.content); return; }
   if (message.type === 'control_response') { answer('denied: ' + message.response.subtype); return; }
   const { subtype } = message.request, reply = response => out({ type: 'control_response', response: { subtype: 'success', request_id: message.request_id, response } });
+  if (subtype === 'rename_session') { appendFileSync('titles.jsonl', JSON.stringify({ sessionId, title: message.request.title }) + '\n'); reply({}); return; }
   if (subtype === 'initialize') {
     if (mode === 'hang') return;
     const levels = ['low', 'medium', 'high'];

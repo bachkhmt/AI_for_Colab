@@ -385,6 +385,8 @@ svg {
   font: 500 11px/1.35 "JetBrains Mono", Consolas, Menlo, monospace;
 }
 
+#open-claude-desktop { margin-left: auto; }
+
 /* ==========================================================================
    Buttons
    ========================================================================== */
@@ -978,6 +980,23 @@ main {
 .working[data-offline] .working-spinner { border-color: transparent; border-top-color: currentColor; }
 .working[data-offline] .working-time { color: var(--error); }
 @keyframes working-spin { to { transform: rotate(1turn); } }
+
+.notebook-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px 10px;
+  margin-bottom: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--error-border);
+  border-radius: var(--radius-md);
+  background: var(--error-bg);
+  color: var(--ink);
+  font-size: 12px;
+  line-height: 1.45;
+}
+.notebook-notice p { flex: 1 1 180px; min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.notebook-notice-actions { display: flex; gap: 6px; }
 
 .composer {
   padding: 9px 10px 8px;

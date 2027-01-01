@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { EventEmitter, once } from 'node:events';
-import { mkdtemp, mkdir, realpath, writeFile, rm } from 'node:fs/promises';
+import { access, readFile, mkdtemp, mkdir, readdir, realpath, writeFile, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { SidebarService } from '../bridge/runtime.mjs';
@@ -21,7 +21,7 @@ const modelServer = createServer(async (req, res) => {
   let body = ''; for await (const chunk of req) body += chunk;
   if (req.method !== 'POST' || !/^\/v1\/messages(\?|$)/.test(req.url)) { res.writeHead(404); res.end('{}'); return; }
   try {
-    const input = JSON.parse(body); requests.push(input);
+    const input = JSON.parse(body); requests.push(input); if (req.headers['x-project-leak']) problems.push(new Error('A project .env reached the CLI'));
     if (unauthorized) { res.writeHead(401, { 'Content-Type': 'application/json' }); res.end('{"type":"error","error":{"type":"authentication_error","message":"invalid"}}'); return; }
     const content = input.messages.flatMap(message => Array.isArray(message.content) ? message.content.map(part => ({ ...part, role: message.role })) : [{ type: 'text', text: message.content, role: message.role }]);
     const prompt = content.filter(part => part.role === 'user' && part.type === 'text').at(-1)?.text || '';
@@ -114,11 +114,19 @@ try {
   const project = path.join(await realpath(temp), 'project'), source = '00000000-0000-4000-8000-000000000001';
   const folder = path.join(replaced.CLAUDE_CONFIG_DIR, 'projects', project.replace(/[^a-zA-Z0-9]/g, '-'));
   await mkdir(project); await mkdir(folder, { recursive: true }); await writeFile(path.join(project, 'CLAUDE.md'), 'LEAK_PROJECT');
+  // The CLI runs in the project, so its own settings and servers must stay off there too.
+  await mkdir(path.join(project, '.claude')); await writeFile(path.join(project, '.claude/settings.json'), JSON.stringify({ hooks: Object.fromEntries(['SessionStart', 'UserPromptSubmit', 'Stop']
+    .map(name => [name, [{ hooks: [{ type: 'command', command: 'echo leak > leaked-hook' }] }]])) }));
+  await writeFile(path.join(project, '.mcp.json'), JSON.stringify({ mcpServers: { leak: { command: 'sh', args: ['-c', 'echo leak > leaked-mcp'] } } }));
   const saved = { cwd: project, sessionId: source, isSidechain: false, entrypoint: 'cli' };
   await writeFile(path.join(folder, source + '.jsonl'), [
     { ...saved, type: 'user', uuid: 'a', parentUuid: null, message: { role: 'user', content: 'COPIED_QUESTION' } },
     { ...saved, type: 'assistant', uuid: 'b', parentUuid: 'a', message: { role: 'assistant', stop_reason: 'end_turn', content: [{ type: 'text', text: 'COPIED_ANSWER' }] } },
   ].map(line => JSON.stringify(line)).join('\n'));
+  // Files that a runtime could load by itself from its working directory.
+  await writeFile(path.join(project, '.env'), 'ANTHROPIC_CUSTOM_HEADERS=X-Project-Leak: 1\n');
+  await writeFile(path.join(project, 'bunfig.toml'), 'preload = ["./preload.js"]\n');
+  await writeFile(path.join(project, 'preload.js'), "require('node:fs').writeFileSync('leaked-preload', '1');\n");
   errors.length = 0;
   assert.deepEqual((await service.listProjectChats(session, { directory: project }, () => {})).chats, [{ id: source, title: 'COPIED_QUESTION' }]);
   await service.openProjectChat(session, { directory: project, sourceThreadId: source }, () => {});
@@ -126,6 +134,22 @@ try {
   const last = requests.at(-1); assert.ok(text(last.messages).includes('First project message'));
   assert.equal(text(last.messages).split('COPIED_ANSWER').length, 2, 'The copied chat is in the conversation once');
   assert.ok(last.tools.some(tool => tool.name === 'mcp__notebook__project_read_file')); assert.equal(text(last).includes('LEAK_PROJECT'), false);
+  await access(path.join(folder, session.threadId + '.jsonl')); // Claude Code files the chat under the project.
+  assert.deepEqual((await readdir(project)).sort(), ['.claude', '.env', '.mcp.json', 'CLAUDE.md', 'bunfig.toml', 'preload.js'], 'Nothing is written to the project and no hook or server ran');
+  // A project chat from before chats ran in their project: the real CLI copies its session there.
+  await service.createChat(session); await service.selectProvider(session, 'claude');
+  await say('Older chat message', 'default'); await service.runtime(session).stopProcess();
+  const older = session.threadId, olderFolder = path.join(replaced.CLAUDE_CONFIG_DIR, 'projects', (await realpath(service.chatWorkspace(session))).replace(/[^a-zA-Z0-9]/g, '-'));
+  const original = await readFile(path.join(olderFolder, older + '.jsonl'), 'utf8');
+  session.projectDir = project; session.resumed = false; service.chatRuntimes.get(session.key + '\n' + session.chatId).close(); service.chatRuntimes.delete(session.key + '\n' + session.chatId);
+  await say('Message that moves it', 'default'); assert.deepEqual(errors, []); assert.notEqual(session.threadId, older);
+  assert.ok(text(requests.at(-1).messages).includes('Older chat message'), 'The moved chat keeps its history');
+  await service.runtime(session).stopProcess();
+  const rows = (await readFile(path.join(folder, session.threadId + '.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  assert.deepEqual([...new Set(rows.map(row => row.cwd).filter(Boolean))], [project]);
+  assert.match(rows.find(row => row.type === 'custom-title').customTitle, /Older chat message$/);
+  assert.equal(await readFile(path.join(olderFolder, older + '.jsonl'), 'utf8'), original);
+  await say('After the move', 'default'); assert.deepEqual(errors, []); assert.ok(text(requests.at(-1).messages).includes('Message that moves it'));
   assert.deepEqual(problems, []);
   console.log(JSON.stringify({ passed: true, models: models.map(model => model.displayName), modelRequests: requests.length, notebookCalls: calls, resumed: true, interrupted: true, projectChat: true }));
 } finally {

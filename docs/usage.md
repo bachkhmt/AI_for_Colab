@@ -71,6 +71,17 @@ Bấm biểu tượng thư mục ở đầu sidebar, chọn **Duyệt…** hoặ
 
 Trợ lý đọc được file văn bản UTF-8 tối đa 64 KiB trong thư mục, không ghi được. File chứa thông tin đăng nhập bị từ chối và khóa trong file khác được che; xem [phạm vi bảo vệ](privacy.md#chat-trong-dự-án). Không chọn được thư mục home, thư mục gốc hoặc thư mục như `~/.ssh`.
 
+Chat dự án mới của Claude chạy ngay trong thư mục bạn chọn, như Codex. Chat dự án Claude tạo trước bản cập nhật này tự chuyển sang thư mục dự án ở tin nhắn tiếp theo, kèm ngữ cảnh Claude đang dùng; phiên cũ được giữ nguyên. Nếu chat dài đã được Claude tóm gọn, bản mới trong Claude desktop chỉ hiện từ lần tóm gọn gần nhất; sidebar vẫn hiện lịch sử như trước.
+
+### Mở chat trong Claude desktop
+
+Claude desktop không tự hiện các chat do sidebar tạo. Khi chat Claude đã có câu trả lời, bấm biểu tượng mũi tên ở cuối thanh tab (**Mở chat trong Claude desktop**) để tiếp tục cùng phiên đó trong ứng dụng. Nút này có trên macOS và Windows, kể cả với chat không gắn dự án.
+
+- Chat hiện dưới đúng thư mục dự án bạn đã chọn khi mở, với tên gồm tên notebook và tin nhắn đầu tiên. Chat tạo trước bản cập nhật cần thêm một tin nhắn để chuyển thư mục rồi mới mở được.
+- Trong Claude desktop, Claude không điều khiển được notebook và dùng công cụ, quyền của ứng dụng đó thay cho giới hạn của sidebar.
+- Chỉ nhắn ở một nơi tại một thời điểm. Nhắn ở cả hai nơi cùng lúc có thể làm lịch sử bị tách nhánh.
+- Tin nhắn gửi trong Claude desktop không hiện ở sidebar.
+
 Nếu bạn đã đổi tên thư mục Git, chat Claude cũ có thể hiện với nhãn **Thư mục cũ** khi metadata của Claude Desktop khớp một thư mục cũ có cùng origin. Đối chiếu tên trước khi mở nếu bạn từng xóa và clone lại repository.
 
 ## Dùng chung notebook

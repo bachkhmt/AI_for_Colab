@@ -12,6 +12,7 @@ import { IdleShutdown } from './idle-shutdown.mjs';
 import { projectIdentity } from './bridge-control.mjs';
 import { protectInstallation } from './private-files.mjs';
 import { chooseFolder, folderDialogSupported } from './folder-dialog.mjs';
+import { claudeDesktopSupported } from './claude-desktop.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const stateDir = process.env.COLAB_CODEX_STATE_DIR || path.join(root, '.state');
@@ -23,6 +24,9 @@ const instanceId = randomUUID();
 const managed = process.env.COLAB_CODEX_AUTOSTART === '1';
 const service = new SidebarService(root, { stateDir });
 await service.load();
+// Local time, so that a lost connection can be matched with what the user was doing.
+const log = message => console.log(`${new Date().toLocaleString('sv-SE')} ${message}`);
+service.on('notebook', ({ type, title, reason }) => log(`[notebook] ${type === 'connected' ? 'Đã kết nối' : 'Đã ngắt'} ${JSON.stringify(title)}${reason ? ': ' + reason : ''}`));
 service.on('serviceError', error => console.error('[service]', error.message));
 
 function validToken(value) {
@@ -87,7 +91,7 @@ wss.on('connection', (ws, request) => {
         clearTimeout(timer); client.authenticated = true; client.workDelta = params.capabilities?.workDelta === true;
         client.chatTabs = params.capabilities?.chatTabs === true;
         client.panelId = /^[\w-]{16,64}$/.test(params.capabilities?.panelId) ? params.capabilities.panelId : null;
-        send(ws, { id, result: { version: '0.1.0', attachments: true, workDelta: true, chatTabs: true, projectChats: 2, projectProviders: PROJECT_PROVIDERS, folderDialog: folderDialogSupported(), chatClose: true, providerHandoff: true, handoffProviders: Object.keys(PROVIDERS), compactChat: true, providers: true, providerList: Object.keys(PROVIDERS), bridgeControl: true, managed } }); return;
+        send(ws, { id, result: { version: '0.1.0', attachments: true, workDelta: true, chatTabs: true, projectChats: 2, projectProviders: PROJECT_PROVIDERS, folderDialog: folderDialogSupported(), claudeDesktop: claudeDesktopSupported(), chatClose: true, providerHandoff: true, handoffProviders: Object.keys(PROVIDERS), compactChat: true, providers: true, providerList: Object.keys(PROVIDERS), bridgeControl: true, managed } }); return;
       }
       let result;
       if (method === 'bridge/status') {
@@ -103,7 +107,7 @@ wss.on('connection', (ws, request) => {
       if (closing || stopRequested) throw new Error('Bridge đang dừng.');
       if (method === 'bind') {
         const next = service.bind(params);
-        if (client.session !== next) { client.bindingId = (client.bindingId || 0) + 1; service.release(client.session, client); service.detach(client.session, client); }
+        if (client.session !== next) { client.bindingId = (client.bindingId || 0) + 1; service.release(client.session, client, 'navigated'); service.detach(client.session, client); }
         client.session = next;
         service.adoptConnection(next, client);
         const generation = client.bindGeneration = (client.bindGeneration || 0) + 1;
@@ -113,7 +117,7 @@ wss.on('connection', (ws, request) => {
       }
       else if (method === 'unbind') {
         client.bindGeneration = (client.bindGeneration || 0) + 1; client.bindingId = (client.bindingId || 0) + 1;
-        service.release(client.session, client); service.detach(client.session, client); client.session = null; result = {};
+        service.release(client.session, client, 'navigated'); service.detach(client.session, client); client.session = null; result = {};
       }
       else if (method === 'models') {
         const response = await service.models(params.provider);
@@ -128,7 +132,7 @@ wss.on('connection', (ws, request) => {
         if (!session) throw new Error('Chọn notebook trước.');
         if (!session.messages || session.loading) throw new Error('Đang tải lịch sử notebook. Chờ một chút rồi thử lại.');
         service.checkChat(session, params);
-        if (session.chatTabs.length > 1 && ['send', 'connect', 'interrupt', 'execution', 'reset', 'chat/new', 'chat/select', 'chat/close', 'project/open', 'provider/select'].includes(method) &&
+        if (session.chatTabs.length > 1 && ['send', 'connect', 'interrupt', 'execution', 'reset', 'chat/new', 'chat/select', 'chat/close', 'project/open', 'provider/select', 'claude/desktop'].includes(method) &&
             (!client.chatTabs || params.chatId === undefined || params.chatGeneration === undefined)) {
           throw new Error('Tải lại tiện ích để thao tác đúng tab chat hiện tại.');
         }
@@ -144,7 +148,7 @@ wss.on('connection', (ws, request) => {
         else if (method === 'chat/new') result = await service.createChat(session);
         else if (method === 'chat/select') result = await service.selectChat(session, params.targetChatId);
         else if (method === 'chat/close') result = await service.closeChat(session, params.targetChatId);
-        else if (method === 'project/list' || method === 'project/open' || method === 'chat/handoff') {
+        else if (method === 'project/list' || method === 'project/open' || method === 'chat/handoff' || method === 'claude/desktop') {
           // Binding the same notebook again, for example after a title change, keeps the request valid.
           const binding = client.bindingId;
           const checkBinding = () => {
@@ -154,7 +158,8 @@ wss.on('connection', (ws, request) => {
             }
           };
           checkBinding();
-          if (method === 'chat/handoff') result = await service.handoffChat(session, params.provider, checkBinding);
+          if (method === 'claude/desktop') result = await service.openClaudeDesktop(session, checkBinding);
+          else if (method === 'chat/handoff') result = await service.handoffChat(session, params.provider, checkBinding);
           else result = method === 'project/list' ? await service.listProjectChats(session, params, checkBinding)
             : await service.openProjectChat(session, params, checkBinding);
         }
@@ -183,9 +188,10 @@ server.on('error', async error => {
   console.error(error.code === 'EADDRINUSE' ? 'Bridge is already running on port ' + config.port : error.message);
   idle?.close(); await service.close(); await serverLock.release(); process.exit(1);
 });
-server.listen(config.port, '127.0.0.1', () => console.log(`Colab Codex Sidebar ready: http://127.0.0.1:${config.port}/health\nLoad the extension/ folder in Chrome. Press Ctrl+C to stop.`));
+server.listen(config.port, '127.0.0.1', () => log(`Colab Codex Sidebar ready: http://127.0.0.1:${config.port}/health\nLoad the extension/ folder in Chrome. Press Ctrl+C to stop.`));
 async function shutdown(reason = 'user') {
   if (closing) return; closing = true;
+  log(`Bridge đang dừng (${reason})`);
   idle?.close();
   for (const client of clients) if (client.authenticated) send(client.ws, { event: { type: 'bridge/stopping', reason } });
   for (const client of clients) client.ws.close(1001, 'Bridge stopped');

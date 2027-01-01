@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { constants } from 'node:fs';
-import { open, readdir, lstat } from 'node:fs/promises';
+import { open, readdir, lstat, realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
 import { CHAT_LIMIT, MESSAGE_LIMIT, MESSAGE_TEXT_LIMIT, TEXT_LIMIT, TURN_LIMIT, clip } from './project-chat.mjs';
@@ -31,6 +31,21 @@ async function sessionFolders(directory, env) {
   const prefix = name.slice(0, FOLDER_NAME_LIMIT) + '-';
   return (await readdir(root, { withFileTypes: true }).catch(() => []))
     .filter(entry => entry.isDirectory() && entry.name.startsWith(prefix)).map(entry => path.join(root, entry.name));
+}
+
+// The CLI resumes a session by ID only from the directory where it started. Returns that directory as
+// the CLI records it, which can be the real path behind a link, or null when the session is not there.
+export async function findClaudeSession(directory, sessionId, { env = process.env } = {}) {
+  if (typeof sessionId !== 'string' || !SESSION_ID.test(sessionId)) return null;
+  for (const candidate of new Set([await realpath(directory).catch(() => directory), directory])) {
+    for (const folder of await sessionFolders(candidate, env)) {
+      const file = path.join(folder, sessionId + '.jsonl');
+      try { if ((await lstat(file)).isFile()) return { directory: candidate, file }; }
+      // An unreadable session is not a missing one: starting again elsewhere would lose its context.
+      catch (error) { if (error.code !== 'ENOENT') throw new Error('Không đọc được phiên Claude trên máy. Kiểm tra quyền của thư mục ~/.claude rồi thử lại.'); }
+    }
+  }
+  return null;
 }
 
 function parseLine(line) {
@@ -193,6 +208,14 @@ async function* entriesBackwards(handle, size) {
     rest = block.subarray(0, cut);
     yield block.subarray(cut).toString('utf8').split('\n').reverse().map(parseLine).filter(Boolean);
   }
+}
+
+// Whether the user, or the bridge, has given this session a name.
+export async function isClaudeSessionNamed(file) {
+  return Boolean(await withSession(file, async (handle, size) => {
+    for await (const block of entriesBackwards(handle, size)) if (block.some(entry => entry.type === 'custom-title')) return true;
+    return false;
+  }));
 }
 
 // Walks from the newest entry to its parents. A rewind leaves the abandoned branch in the file,

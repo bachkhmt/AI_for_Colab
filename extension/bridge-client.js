@@ -40,6 +40,7 @@ export class BridgeClient extends EventTarget {
     // Older bridges open every project with Codex.
     this.projectProviders = capabilities?.projectProviders || ['codex'];
     this.supportsFolderDialog = capabilities?.folderDialog === true;
+    this.supportsClaudeDesktop = capabilities?.claudeDesktop === true;
     this.supportsChatClose = capabilities?.chatClose === true;
     // An older bridge only transfers between these two.
     this.supportsCompactChat = capabilities?.compactChat === true;

@@ -14,6 +14,7 @@ import { SessionStore } from './session-store.mjs';
 import { OpenCodeRuntime } from './opencode-runtime.mjs';
 import { PROVIDERS, PROJECT_PROVIDERS } from './providers.mjs';
 import { ClaudeRuntime } from './claude-runtime.mjs';
+import { openClaudeDesktop } from './claude-desktop.mjs';
 import { AntigravityRuntime, antigravityCommand, resolveAntigravityCommand } from './antigravity-runtime.mjs';
 import {
   COLAB_PACKAGE,
@@ -25,7 +26,7 @@ import {
 import { createHash } from 'node:crypto';
 import { resolveMacExecutable } from './executables.mjs';
 import { checkProjectDirectory, clip, listProjectChats, projectCodexConfig, projectDirectory, projectTools, readProjectTool, readProjectTranscript, untrustedProjects } from './project-chat.mjs';
-import { claudeConfigDirectory, listClaudeChats, readClaudeTranscript } from './claude-history.mjs';
+import { claudeConfigDirectory, findClaudeSession, isClaudeSessionNamed, listClaudeChats, readClaudeTranscript } from './claude-history.mjs';
 import { copyHandoffMessages, recordTurnOutcome, createHandoff, handoffContext, handoffTools, isHandoffTool, callHandoffTool } from './handoff.mjs';
 
 export { COLAB_PACKAGE, COLAB_MAC_ARM_CONSTRAINTS, colabEnvSpec };
@@ -35,6 +36,20 @@ export function colabWorkerArguments(root) {
 const RECONNECT_MESSAGE = 'Kết nối notebook đã ngắt hoặc hết thời gian chờ. Bấm "Kết nối notebook" trong sidebar. Không tự thử lại công cụ. Nếu vừa sửa hoặc chạy cell, thao tác có thể đã hoàn tất; hãy kiểm tra trạng thái trước khi lặp lại.';
 // Only a lost connection ends the notebook session. A slow cell or read never does.
 const isColabDisconnect = error => ['COLAB_DISCONNECTED', 'COLAB_OUTPUT_DISCONNECTED'].includes(error?.code);
+// Shown in the sidebar and written to the log, so they never quote an error, a URL or notebook content.
+const DISCONNECT_REASONS = {
+  closed: 'Sidebar đã đóng',
+  dropped: 'Sidebar mất kết nối với bridge quá lâu',
+  navigated: 'Tab đã chuyển khỏi notebook này',
+  taken: 'Một sidebar khác đã kết nối notebook này',
+  colab: 'Tab Colab đã tải lại, đóng hoặc ngắt kết nối',
+  output: 'Phản hồi quá lớn nên kết nối với Colab bị đóng',
+  worker: 'Tiến trình kết nối notebook trên máy đã dừng',
+  replaced: 'Kết nối cũ không phản hồi nên đã được thay',
+  failed: 'Lần kết nối không thành công',
+  blocked: 'Colab đã chặn kết nối này',
+};
+const colabDisconnectReason = error => error?.code === 'COLAB_OUTPUT_DISCONNECTED' ? 'output' : 'colab';
 const busyError = message => Object.assign(new Error(message + ' Kết nối notebook vẫn giữ nguyên.'), { code: 'COLAB_BUSY' });
 const EXPIRED = Symbol('expired');
 // Answered by the bridge itself, listed with the live notebook tools so that existing chats can use it.
@@ -198,6 +213,7 @@ export class ColabWorker extends EventEmitter {
         const timer = setTimeout(() => { reject(new Error('Colab MCP startup timed out. Check uv / Python installation.')); this.rpc.close(); }, 120_000);
         this.rpc.on('message', message => {
           if (message.method === 'ready') { clearTimeout(timer); resolve(); }
+          else if (message.method === 'disconnected') this.emit('disconnected', { code: message.params?.code });
           else this.emit('message', message);
         });
         child.once('error', error => { clearTimeout(timer); reject(error); });
@@ -276,7 +292,7 @@ export class ColabWorker extends EventEmitter {
     }
     if (isColabDisconnect(error)) {
       this.close();
-      if (operation.detached) this.emit('disconnected');
+      if (operation.detached) this.emit('disconnected', error);
       return Object.assign(new Error((error.code === 'COLAB_OUTPUT_DISCONNECTED' ? 'Output quá lớn nên tab Colab đã đóng kết nối MCP.' : 'Tab Colab đã đóng kết nối MCP.') +
         ' Bấm "Kết nối notebook" trong sidebar. Nếu vừa sửa hoặc chạy cell, hãy kiểm tra trạng thái trước khi lặp lại.'), { code: error.code });
     }
@@ -329,8 +345,8 @@ export class ColabWorker extends EventEmitter {
 }
 
 export class SidebarService extends EventEmitter {
-  constructor(root, { stateDir = path.join(root, '.state'), codex = new CodexRuntime(), openCodeFactory = (cwd, options) => new OpenCodeRuntime(cwd, options), claudeFactory = (cwd, options) => new ClaudeRuntime(cwd, options), antigravityFactory = (cwd, options) => new AntigravityRuntime(cwd, { command: () => resolveAntigravityCommand(stateDir), ...options }), claudeHistoryOptions, workerFactory = () => new ColabWorker(root, { stateDir }), connectionTimeoutMs = CONNECTION_TIMEOUT_MS, idleHistoryLimit = 5 } = {}) {
-    super(); this.stateDir = stateDir; this.codex = codex; this.workerFactory = workerFactory; this.sessions = new Map();
+  constructor(root, { openDesktop = openClaudeDesktop, stateDir = path.join(root, '.state'), codex = new CodexRuntime(), openCodeFactory = (cwd, options) => new OpenCodeRuntime(cwd, options), claudeFactory = (cwd, options) => new ClaudeRuntime(cwd, options), antigravityFactory = (cwd, options) => new AntigravityRuntime(cwd, { command: () => resolveAntigravityCommand(stateDir), ...options }), claudeHistoryOptions, workerFactory = () => new ColabWorker(root, { stateDir }), connectionTimeoutMs = CONNECTION_TIMEOUT_MS, idleHistoryLimit = 5 } = {}) {
+    super(); this.openDesktop = openDesktop; this.stateDir = stateDir; this.codex = codex; this.workerFactory = workerFactory; this.sessions = new Map();
     this.claudeHistoryOptions = claudeHistoryOptions;
     this.projectPrivatePaths = [stateDir, path.join(root, 'extension/local-config.js'),
       ...['projects', 'history.jsonl', 'settings.json', 'settings.local.json', '.claude.json'].map(name => path.join(claudeConfigDirectory(), name))];
@@ -369,6 +385,19 @@ export class SidebarService extends EventEmitter {
   }
   chatWorkspace(session) {
     return path.join(this.stateDir, 'workspace', this.provider(session), createHash('sha256').update(session.key + '\n' + session.chatId).digest('hex'));
+  }
+  // Where the CLI keeps this chat. Project chats run in the project, as with Codex, so that Claude Code
+  // and its desktop app file them there. One from before that is still in the bridge's private folder.
+  privateClaudeSession(session) { return findClaudeSession(path.resolve(this.chatWorkspace(session)), session.threadId); }
+  async claudeDirectory(session) {
+    return (await this.privateClaudeSession(session))?.directory ?? session.projectDir ?? path.resolve(this.chatWorkspace(session));
+  }
+  // The desktop app lists the chat under this name. The start of a copied chat would say little.
+  chatTitle(session) {
+    const prompts = session.messages.filter(message => message.role === 'user' && message.text);
+    const first = (!session.handoff && prompts.find(message => !message.imported)) || prompts[0];
+    const notebook = session.title.replace(/ - Colab$/, '').replace(/\.ipynb$/, '');
+    return clip([notebook, first?.text.replace(/\s+/g, ' ').trim()].filter(Boolean).join(' · '), 120);
   }
   chatTools(session) {
     return [...dynamicTools(), ...(session.projectDir ? projectTools : []), ...(session.handoff ? handoffTools : [])];
@@ -440,7 +469,7 @@ export class SidebarService extends EventEmitter {
         // A CLI may still be writing its transcript after the last result. Stop only that
         // idle process, keeping the resumable source thread and notebook worker.
         await running?.stopProcess?.();
-        const handoff = await createHandoff(session, source, { workspace: path.resolve(this.chatWorkspace(session)),
+        const handoff = await createHandoff(session, source, { workspace: source === 'claude' ? await this.claudeDirectory(session).catch(() => session.projectDir) : path.resolve(this.chatWorkspace(session)),
           request: (method, params, timeout) => this.runtime(session).request(method, params, timeout) });
         checkBinding();
         return { projectDir, messages: copyHandoffMessages(session.messages), handoff, checkBinding };
@@ -558,9 +587,9 @@ export class SidebarService extends EventEmitter {
     return { projectDir, chats };
   }
 
-  // Sidebar chats run in the bridge's own workspace, so Claude Code does not store them under the
-  // project. Closed ones are listed from the bridge's history, by tab ID: a copied chat that was
-  // never sent has no session yet.
+  // Claude Code marks sidebar chats as scripted, so the project's session list leaves them out.
+  // Closed ones are listed from the bridge's history, by tab ID: a copied chat that was never
+  // sent has no session yet.
   async hiddenClaudeChats(session, projectDir) {
     const chats = [];
     for (const entry of [...session.hiddenChatTabs || []].reverse()) {
@@ -607,6 +636,37 @@ export class SidebarService extends EventEmitter {
       await checkProjectDirectory(projectDir);
       return { projectDir, messages, checkBinding };
     } });
+  }
+
+  // The sidebar keeps the chat; the app continues the same Claude Code session.
+  async openClaudeDesktop(session, checkBinding) {
+    this.checkChat(session);
+    if (this.provider(session) !== 'claude') throw new Error('Chỉ chat Claude mở được trong Claude desktop.');
+    if (session.busy || session.pendingTools || session.pendingSend || session.connecting || session.loading || !session.messages) {
+      throw new Error('Chờ tác vụ hoàn tất hoặc bấm Dừng trước khi mở trong Claude desktop.');
+    }
+    // Holds the chat like a tab switch: a turn started now would compete with the app for the session.
+    session.switching = true;
+    const operation = (async () => {
+      await this.saving;
+      // The app would file the chat under the folder where its session started.
+      if (session.projectDir && await this.privateClaudeSession(session)) throw new Error('Chat này được tạo trước khi chat Claude chạy trong thư mục dự án. Gửi một tin nhắn để chuyển nó sang đúng dự án, rồi bấm lại.');
+      if (!await findClaudeSession(await this.claudeDirectory(session), session.threadId)) throw new Error('Chat này chưa có phiên Claude Code trên máy. Gửi một tin nhắn trước.');
+      // The app refuses a session that another process still holds, including one left by a tab switch.
+      await this.runtime(session).stopProcess();
+      checkBinding();
+      await this.openDesktop(session.threadId);
+      return {};
+    })();
+    // Others only wait for the end: a failed launch changes nothing in the chat.
+    session.chatChange = operation.catch(() => {});
+    try { return await operation; }
+    finally {
+      session.chatChange = null; session.switching = false;
+      // Saving skips a held chat, so anything that changed meanwhile is saved now.
+      if (this.dirtySessions.has(session.key)) this.save(session).catch(error => this.emit('serviceError', error));
+      this.evictIdle();
+    }
   }
 
   async selectChat(session, chatId) {
@@ -764,6 +824,7 @@ export class SidebarService extends EventEmitter {
       projectDir: session.projectDir || null,
       handoff: session.handoff ? { sourceProvider: session.handoff.sourceProvider, incomplete: session.handoff.incomplete, pageCount: session.handoff.pages.length } : null,
       pendingTools: session.pendingTools || 0,
+      lastDisconnect: connected ? null : session.lastDisconnect ?? null,
       ...(includeMessages ? this.history(session) : {}) };
   }
   push(session, type, data = {}) {
@@ -792,8 +853,8 @@ export class SidebarService extends EventEmitter {
           catch (error) { this.push(session, 'error', { message: error.message }); }
         }
       });
-      worker.on('exit', () => { if (session.worker === worker) this.disconnectWorker(session, worker); });
-      worker.on('disconnected', () => this.disconnectWorker(session, worker));
+      worker.on('exit', () => { if (session.worker === worker) this.disconnectWorker(session, worker, 'worker'); });
+      worker.on('disconnected', error => this.disconnectWorker(session, worker, colabDisconnectReason(error)));
       worker.on('blocked', error => this.blockColabAccess(session, worker, error));
     }
     const worker = session.worker;
@@ -814,8 +875,13 @@ export class SidebarService extends EventEmitter {
     }
   }
 
-  disconnectWorker(session, worker) {
+  disconnectWorker(session, worker, reason) {
     if (session.worker !== worker) return;
+    // Without a worker the notebook was lost earlier, and that first reason is the useful one.
+    if (worker && !this.closePromise) {
+      session.lastDisconnect = { reason: DISCONNECT_REASONS[reason], at: Date.now() };
+      this.reportNotebook(session, 'disconnected', session.lastDisconnect);
+    }
     session.worker = null;
     session.toolCache = null; session.toolDiscovery = null; session.knownTools = null;
     session.connected = false; session.needsReconnect = true; session.allowExecution = false;
@@ -823,10 +889,14 @@ export class SidebarService extends EventEmitter {
     this.publish(session);
   }
 
+  reportNotebook(session, type, details = {}) {
+    this.emit('notebook', { type, title: String(session.title || '').replace(/ - Colab$/, ''), ...details });
+  }
+
   blockColabAccess(session, worker, error) {
     if (session.worker !== worker) return;
     session.accessError = error;
-    this.disconnectWorker(session, worker);
+    this.disconnectWorker(session, worker, 'blocked');
     this.push(session, 'error', { message: error.message });
   }
 
@@ -860,7 +930,7 @@ export class SidebarService extends EventEmitter {
           session.toolCache = null;
           const blocked = colabAccessError(error);
           if (blocked) { this.blockColabAccess(session, worker, blocked); throw blocked; }
-          if (isColabDisconnect(error)) this.disconnectWorker(session, worker);
+          if (isColabDisconnect(error)) this.disconnectWorker(session, worker, colabDisconnectReason(error));
         }
         throw error;
       } finally { if (session.toolDiscovery === discovery) session.toolDiscovery = null; }
@@ -869,19 +939,19 @@ export class SidebarService extends EventEmitter {
     return discovery.promise;
   }
 
-  release(session, owner) {
+  release(session, owner, reason = 'closed') {
     if (!session || session.connectionOwner !== owner) return;
     this.clearHold(session);
     session.connectionOwner = null;
-    this.disconnectWorker(session, session.worker);
+    this.disconnectWorker(session, session.worker, reason);
   }
 
   // A sidebar that lost its bridge socket is not a closed sidebar. Keep its notebook until it returns.
   holdConnection(session, owner, graceMs = 15_000) {
     if (!session || session.connectionOwner !== owner) return;
-    if (!owner.panelId || !session.worker || session.connecting) { this.release(session, owner); return; }
+    if (!owner.panelId || !session.worker || session.connecting) { this.release(session, owner, 'dropped'); return; }
     this.clearHold(session);
-    session.connectionHold = setTimeout(() => this.release(session, owner), graceMs).unref();
+    session.connectionHold = setTimeout(() => this.release(session, owner, 'dropped'), graceMs).unref();
   }
   // Only the same open panel may take its connection back, never another sidebar on this notebook.
   adoptConnection(session, owner) {
@@ -897,7 +967,7 @@ export class SidebarService extends EventEmitter {
     this.checkChat(session);
     if (session.pendingTools) throw new Error('Chờ công cụ notebook hoàn tất trước khi kết nối lại.');
     if (session.connecting) throw new Error('Đang chờ Colab kết nối.');
-    if (session.connectionOwner && session.connectionOwner !== owner) this.release(session, session.connectionOwner);
+    if (session.connectionOwner && session.connectionOwner !== owner) this.release(session, session.connectionOwner, 'taken');
     session.connectionOwner = owner;
     session.connecting = true;
     session.openColab = openColab;
@@ -920,7 +990,7 @@ export class SidebarService extends EventEmitter {
             if (colabAccessError(error)) throw error;
             return [];
           });
-          if (!tools.length && session.worker === previousWorker) this.disconnectWorker(session, previousWorker);
+          if (!tools.length && session.worker === previousWorker) this.disconnectWorker(session, previousWorker, 'replaced');
         }
         if (session.connectionAttempt !== attempt || session.connectionOwner !== owner) throw new Error(RECONNECT_MESSAGE);
         // Explicit user reconnect may replace a worker whose health probe timed out.
@@ -943,6 +1013,8 @@ export class SidebarService extends EventEmitter {
         this.publish(session);
         if (!session.connected) throw new Error('Chưa kết nối được. Trong Chrome, cho phép Colab truy cập mạng cục bộ (⚙ → Quyền kết nối Colab), rồi thử lại. Nếu Colab hỏi kết nối MCP, bấm Connect.');
         session.wasConnected = true;
+        session.lastDisconnect = null;
+        this.reportNotebook(session, 'connected');
         this.push(session, 'activity', { message: `Đã kết nối notebook · ${tools.length} công cụ` });
         return { connected: true, toolCount: tools.length, result };
       })();
@@ -956,7 +1028,7 @@ export class SidebarService extends EventEmitter {
         this.blockColabAccess(session, worker || session.worker, blocked);
         throw blocked;
       }
-      if (session.connectionAttempt === attempt) this.disconnectWorker(session, session.worker);
+      if (session.connectionAttempt === attempt) this.disconnectWorker(session, session.worker, 'failed');
       throw error;
     } finally {
       clearTimeout(timer);
@@ -979,12 +1051,14 @@ export class SidebarService extends EventEmitter {
     const importedContext = session.handoff ? handoffContext(session.handoff) : imported.length
       ? `Earlier user and assistant messages from a separate ${PROVIDERS[this.provider(session)]} chat, provided as historical context only:\n${JSON.stringify(imported)}` : undefined;
     const workspace = path.join(this.stateDir, 'workspace');
+    const claude = this.provider(session) === 'claude', origin = claude && project ? await this.privateClaudeSession(session) : null;
     const params = {
-      cwd: project || workspace, sandbox: 'read-only', approvalPolicy: 'never',
+      cwd: project || (claude ? await this.claudeDirectory(session) : workspace), sandbox: 'read-only', approvalPolicy: 'never',
       ...(process.env.COLAB_CODEX_EPHEMERAL === '1' ? { ephemeral: true } : {}),
       ...(codex ? { config: project ? projectCodexConfig(project) : { projects: { ...untrustedProjects(workspace), ...untrustedProjects(await realpath(workspace).catch(() => workspace)) } } } : {}),
       // Every runtime takes the shared memory here; only Codex's own app-server needs a separate call below.
       ...(!codex ? { importedContext, hasAnswers: session.messages.some(message => message.role === 'assistant' && !message.imported) } : {}),
+      ...(claude ? { project: Boolean(project), title: this.chatTitle(session), ...(origin ? { fork: { file: origin.file, named: await isClaudeSessionNamed(origin.file) } } : {}) } : {}),
       developerInstructions: this.chatInstructions(session),
       ...(session.model ? { model: session.model } : {}),
     };
@@ -1142,6 +1216,14 @@ export class SidebarService extends EventEmitter {
       if (id !== undefined && method) runtime.rpc.reply(id, { success: false, contentItems: [{ type: 'inputText', text: 'Tab chat này chưa bắt đầu lượt mới.' }] });
       return;
     }
+    if (method === 'thread/moved') {
+      if (!session) return;
+      this.threadSessions.delete(session.threadId);
+      session.threadId = params.movedTo; this.threadSessions.set(session.threadId, session);
+      this.publish(session); // The sidebar drops activity that names an unknown session.
+      this.save(session).catch(error => this.emit('serviceError', error));
+      return;
+    }
     if (id !== undefined && method) {
       if (method === 'item/tool/call' && session) {
         if (params.turnId && session.turnId && params.turnId !== session.turnId) {
@@ -1227,7 +1309,7 @@ export class SidebarService extends EventEmitter {
           if (activeWorker && session.worker === activeWorker) {
             session.toolCache = null;
             if (blocked) this.blockColabAccess(session, activeWorker, blocked);
-            else if (isColabDisconnect(error)) this.disconnectWorker(session, activeWorker);
+            else if (isColabDisconnect(error)) this.disconnectWorker(session, activeWorker, colabDisconnectReason(error));
           }
           if (blocked) error = blocked;
           runtime.rpc.reply(id, { success: false, contentItems: [{ type: 'inputText', text: error.message }] });

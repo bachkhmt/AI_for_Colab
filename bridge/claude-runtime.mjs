@@ -5,6 +5,7 @@ import { homedir } from 'node:os';
 import path from 'node:path';
 import { JsonProcess } from './protocol.mjs';
 import { NotebookMcpRuntime, errorText } from './notebook-mcp.mjs';
+import { checkProjectDirectory } from './project-chat.mjs';
 import { resolveMacExecutable, macosEnvironment } from './executables.mjs';
 
 const MISSING = 'Chưa tìm thấy Claude Code. Cài theo https://code.claude.com/docs/en/setup, chạy claude auth login rồi thử lại.';
@@ -50,6 +51,8 @@ export async function claudeCommand({ platform = process.platform, env = process
     const npmCli = 'node_modules/@anthropic-ai/claude-code/cli.js';
     const scripts = [...found.map(file => path.join(path.dirname(file), npmCli)), ...(env.APPDATA ? [path.join(env.APPDATA, 'npm', npmCli)] : [])];
     for (const script of scripts) if (await access(script).then(() => true, () => false)) return { command: process.execPath, args: [script] };
+    // Windows would look for a bare name in the project folder first and could run a file from it.
+    throw new Error(MISSING);
   }
   return { command: 'claude', args: [] };
 }
@@ -93,8 +96,9 @@ export function claudeAccount(account) {
 // The CLI owns sign-in; the bridge never reads its credentials. Built-in tools, user settings
 // and other MCP servers stay off, so the notebook endpoint is the only thing it can reach.
 export class ClaudeRuntime extends NotebookMcpRuntime {
+  // cwd holds the bridge's own files; a project chat runs the CLI in the project instead.
   constructor(cwd, { catalog = false, command = claudeCommand, instructions, tools, startupTimeoutMs = 45_000, interruptTimeoutMs = 5000, idleTimeoutMs = 300_000 } = {}) {
-    super(); Object.assign(this, { cwd, catalog, command, instructions, startupTimeoutMs, interruptTimeoutMs, idleTimeoutMs, ...(tools ? { tools } : {}) });
+    super(); Object.assign(this, { cwd, directory: cwd, catalog, command, instructions, startupTimeoutMs, interruptTimeoutMs, idleTimeoutMs, ...(tools ? { tools } : {}) });
   }
 
   mcpTools() { return super.mcpTools().map(tool => ({ ...tool, _meta: { 'anthropic/maxResultSizeChars': MAX_RESULT_CHARS } })); }
@@ -112,6 +116,9 @@ export class ClaudeRuntime extends NotebookMcpRuntime {
       await this.stopProcess();
       this.resumable = method === 'thread/resume';
       this.threadId = this.resumable ? params.threadId : randomUUID();
+      this.directory = params.cwd || this.cwd; this.project = params.project === true; this.title = params.title;
+      // A session from another directory continues as a copy that the CLI makes here with the next message.
+      this.fork = this.resumable ? params.fork : undefined;
       this.instructions = params.developerInstructions;
       // Text copied from another chat; a new CLI session does not know it yet.
       this.importedContext = params.importedContext;
@@ -151,13 +158,13 @@ export class ClaudeRuntime extends NotebookMcpRuntime {
     return this.metadataTask;
   }
 
-  async spawnProcess(args) {
+  async spawnProcess(args, directory = this.cwd) {
     await mkdir(this.cwd, { recursive: true });
     const { command, args: prefix } = await this.command();
     if (this.closed) throw new Error('Đã hủy khởi động Claude.');
     const child = spawn(command, [...prefix, '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--include-partial-messages',
       '--setting-sources', '', '--strict-mcp-config', '--tools', '', '--permission-mode', 'dontAsk', '--disable-slash-commands', '--no-chrome', ...args],
-    { cwd: this.cwd, env: claudeEnvironment(), windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    { cwd: directory, env: claudeEnvironment(), windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
     const active = new JsonProcess(child);
     active.controls = new Map();
     active.exited = new Promise(resolve => {
@@ -215,6 +222,8 @@ export class ClaudeRuntime extends NotebookMcpRuntime {
   }
 
   async launch(params, check) {
+    // The project may have been moved or replaced by a link since the last process.
+    if (this.project) await checkProjectDirectory(this.directory);
     const url = await this.listenMcp();
     // A new token per process: a stopped process can never call tools for a later turn.
     this.token = randomUUID();
@@ -225,15 +234,18 @@ export class ClaudeRuntime extends NotebookMcpRuntime {
       await writeFile(config, JSON.stringify({ mcpServers: { notebook: { type: 'http', url, timeout: 600_000,
         headers: { Authorization: `Bearer ${this.token}` } } } }), { mode: 0o600 });
       check();
+      const fork = this.resumable ? this.fork : undefined, forkId = fork && randomUUID();
       const active = this.process = await this.spawnProcess([
         '--mcp-config', config, '--allowedTools', this.tools.map(tool => 'mcp__notebook__' + tool.name).join(','),
         '--system-prompt', `${this.instructions || 'Use only the bound notebook MCP tools.'}\nThe notebook tools have the mcp__notebook__ prefix. Use only those tools.`,
         ...(params.model && params.model !== 'default' ? ['--model', params.model] : []),
         ...(params.effort ? ['--effort', params.effort] : []),
-        this.resumable ? '--resume' : '--session-id', this.threadId,
-      ]);
+        ...(fork ? ['--resume', fork.file, '--fork-session', '--session-id', forkId] : [this.resumable ? '--resume' : '--session-id', this.threadId]),
+      ], this.directory);
       active.key = JSON.stringify([params.model, params.effort]);
       active.importedContext = this.resumable ? null : this.importedContext;
+      active.forkId = forkId;
+      active.title = !this.resumable || (fork && !fork.named) ? this.title : null;
       active.exited.then(() => this.onExit(active));
       check();
       const { account } = await this.initialize(active);
@@ -253,7 +265,7 @@ export class ClaudeRuntime extends NotebookMcpRuntime {
       check();
       if (!error.missingSession || !this.resumable) throw error;
       // The CLI removes old transcripts. Keep the thread ID, and say that the context is gone.
-      this.resumable = false;
+      this.resumable = false; this.fork = undefined;
       // Nothing is lost when a copied chat has not been answered yet: its text is sent again.
       if (!this.importedContext) this.notify('error', { message: CONTEXT_LOST });
       else if (this.hasAnswers) this.notify('error', { message: COPY_ONLY });
@@ -285,6 +297,10 @@ export class ClaudeRuntime extends NotebookMcpRuntime {
       if (this.process.importedContext) content = [{ type: 'text', text: this.process.importedContext }, ...content];
       this.process.importedContext = null;
       this.process.write({ type: 'user', message: { role: 'user', content }, parent_tool_use_id: null, session_id: this.threadId });
+      // Sent after the prompt, so that a session never exists without one, and not as an argument,
+      // which other local processes could read. A CLI without this request just keeps its own title.
+      if (this.process.title) this.control(this.process, { subtype: 'rename_session', title: this.process.title }).catch(() => {});
+      this.process.title = null;
     } catch (error) {
       await this.stopProcess();
       this.finishTurn(turn, 'failed', error);
@@ -320,7 +336,15 @@ export class ClaudeRuntime extends NotebookMcpRuntime {
     if (!turn?.sent || message.parent_tool_use_id) return;
     if (message.type === 'stream_event') {
       const event = message.event || {};
-      if (event.type === 'message_start') turn.messageId = event.message?.id;
+      if (event.type === 'message_start') {
+        turn.messageId = event.message?.id;
+        // The copy exists once the model answers it. Until then the original stays the chat's session.
+        if (this.process.forkId) {
+          const movedTo = this.process.forkId;
+          this.process.forkId = null; this.fork = undefined;
+          this.notify('thread/moved', { movedTo }); this.threadId = movedTo;
+        }
+      }
       else if (event.type === 'content_block_start') {
         // A retried response reuses the item of the text it replaces.
         if (event.content_block?.type === 'text') turn.block = { id: turn.block?.id || `${turn.messageId}:${event.index}`, text: '' };

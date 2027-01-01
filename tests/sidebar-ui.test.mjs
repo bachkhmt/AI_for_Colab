@@ -14,7 +14,7 @@ const messages = count => Array.from({ length: count }, (_, index) => ({
   id: String(index), role: index % 2 ? 'assistant' : 'user', text: 'Message ' + index,
 }));
 
-async function panel(t, history = messages(2), { offline = false, autoStart = true, paused = false, legacyPause = false, nativeError, providers = false, providerList, projectChats = false, chatClose = true, folderDialog = false, projectProviders, providerHandoff = false, handoffProviders, compactChat, microphone } = {}) {
+async function panel(t, history = messages(2), { offline = false, autoStart = true, paused = false, legacyPause = false, nativeError, providers = false, providerList, projectChats = false, chatClose = true, folderDialog = false, projectProviders, providerHandoff = false, handoffProviders, compactChat, claudeDesktop, microphone } = {}) {
   const page = await browser.newPage({ viewport: { width: 390, height: 820 } });
   page.setDefaultTimeout(3000);
   t.after(() => page.close());
@@ -116,7 +116,7 @@ async function panel(t, history = messages(2), { offline = false, autoStart = tr
         return;
       }
       let result = {
-        auth: { attachments: true, bridgeControl: true, chatTabs: true, projectChats: projectChats ? 2 : false, ...(projectProviders ? { projectProviders } : {}), chatClose, providerHandoff, ...(handoffProviders ? { handoffProviders } : {}), ...(compactChat ? { compactChat } : {}), folderDialog, providers, ...(providerList ? { providerList } : {}), managed: true }, account: { loggedIn: true },
+        auth: { attachments: true, bridgeControl: true, chatTabs: true, projectChats: projectChats ? 2 : false, ...(projectProviders ? { projectProviders } : {}), chatClose, providerHandoff, ...(handoffProviders ? { handoffProviders } : {}), ...(compactChat ? { compactChat } : {}), ...(claudeDesktop ? { claudeDesktop } : {}), folderDialog, providers, ...(providerList ? { providerList } : {}), managed: true }, account: { loggedIn: true },
         bind: state, models: [{ model: 'model', displayName: 'Test model' }], connect: {}, send: {},
       }[method];
       if (method === 'status') { const { messages, hasMore, ...status } = state; result = status; }
@@ -1390,4 +1390,97 @@ test('the voice button is hidden without speech recognition and fits narrow ligh
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     await page.screenshot({ path: fileURLToPath(new URL(`../test-results/voice-${width}-${colorScheme}.png`, import.meta.url)) });
   }
+});
+
+test('a lost notebook shows when and why, and can be connected from the notice', async t => {
+  const { page, requests, states, handlers, emit } = await panel(t);
+  const notice = page.locator('#notebook-notice'), state = states.get(alpha);
+  const update = change => { Object.assign(state, change); emit({ type: 'state', session: state }); };
+  assert.equal(await notice.isVisible(), false);
+  const at = new Date(); at.setHours(2, 5, 0, 0);
+  update({ connected: false, lastDisconnect: { reason: 'Sidebar đã đóng', at: at.getTime() } });
+  await notice.waitFor();
+  assert.match(await page.locator('#notebook-notice-text').textContent(), /ngắt lúc 02:05.*Sidebar đã đóng/);
+  assert.equal(await page.locator('#notice-send').isVisible(), false);
+  const yesterday = new Date(at); yesterday.setDate(at.getDate() - 1);
+  update({ lastDisconnect: { reason: '<b>Sidebar</b>', at: yesterday.getTime() } });
+  await page.waitForFunction(() => /<b>Sidebar<\/b>/.test(document.querySelector('#notebook-notice-text').textContent));
+  assert.match(await page.locator('#notebook-notice-text').textContent(), new RegExp(`02:05.*0?${yesterday.getDate()}[/-]`));
+  await mkdir(new URL('../test-results/', import.meta.url), { recursive: true });
+  handlers.set('connect', () => { update({ connected: true, lastDisconnect: null }); return { result: {} }; });
+  await page.locator('#notice-connect').click();
+  await notice.waitFor({ state: 'hidden' });
+  assert.equal(requests.filter(item => item.method === 'connect').length, 1);
+});
+
+test('sending without a notebook asks first, keeps the draft, and asks again only after a new disconnect', async t => {
+  const { page, requests, states, emit } = await panel(t);
+  const notice = page.locator('#notebook-notice'), prompt = page.locator('#prompt'), state = states.get(alpha);
+  const sent = () => requests.filter(item => item.method === 'send').map(item => item.params.text);
+  const update = change => { Object.assign(state, change); emit({ type: 'state', session: state }); };
+  const idle = () => page.waitForFunction(() => document.querySelector('#prompt').value === '' && document.querySelector('#working').hidden);
+  update({ connected: false });
+  await page.waitForFunction(() => document.querySelector('#notebook-state').textContent === 'Chưa kết nối');
+  assert.equal(await notice.isVisible(), false, 'a notebook that was never connected stays quiet until sending');
+  await prompt.fill('Chạy cell 1'); await prompt.press('Enter');
+  await notice.waitFor();
+  assert.match(await page.locator('#notebook-notice-text').textContent(), /chưa kết nối/i);
+  assert.equal(await prompt.inputValue(), 'Chạy cell 1'); assert.deepEqual(sent(), []);
+  for (const width of [320, 390]) for (const colorScheme of ['light', 'dark']) {
+    await page.setViewportSize({ width, height: 700 }); await page.emulateMedia({ colorScheme });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    await page.screenshot({ path: fileURLToPath(new URL(`../test-results/notice-${width}-${colorScheme}.png`, import.meta.url)) });
+  }
+  await page.locator('#notice-send').click(); await idle();
+  assert.deepEqual(sent(), ['Chạy cell 1']);
+  await notice.waitFor({ state: 'hidden' });
+  await prompt.fill('Tiếp'); await prompt.press('Enter'); await idle();
+  assert.deepEqual(sent(), ['Chạy cell 1', 'Tiếp'], 'the same choice is not asked twice');
+
+  update({ lastDisconnect: { reason: 'Tab Colab đã tải lại', at: Date.now() } }); await notice.waitFor();
+  await prompt.fill('Lại'); await prompt.press('Enter');
+  await page.locator('#notice-send').waitFor();
+  assert.equal(sent().length, 2);
+  update({ connected: true, lastDisconnect: null }); await notice.waitFor({ state: 'hidden' });
+  assert.equal(await prompt.inputValue(), 'Lại');
+  await prompt.press('Enter'); await idle();
+  assert.equal(sent().at(-1), 'Lại');
+});
+
+test('a Claude chat with an answer can be opened in Claude desktop', async t => {
+  const { page, requests, states, handlers, emit } = await panel(t, messages(2), { providers: true, providerList: ['codex', 'claude'], projectChats: true, claudeDesktop: true });
+  const button = page.getByRole('button', { name: 'Mở chat trong Claude desktop' }), state = states.get(alpha);
+  const update = change => { Object.assign(state, change); emit({ type: 'state', session: state }); };
+  assert.equal(await button.isVisible(), false, 'a Codex chat has no Claude session');
+  const copied = [{ id: 'q', role: 'user', text: 'Câu hỏi', imported: true }, { id: 'a', role: 'assistant', text: 'Trả lời', imported: true }];
+  update({ provider: 'claude', projectDir: '/Users/person/Projects/a-long-project-name', messages: copied });
+  await page.waitForFunction(() => !document.querySelector('#project-scope').hidden);
+  assert.equal(await button.isVisible(), false, 'copied messages are not in a session of this chat yet');
+  update({ messages: [...copied, { id: 'own', role: 'assistant', text: 'Của chat này' }],
+    chatTabs: [{ id: 'main', title: 'Chat 1' }, { id: 'two', title: 'Chat 2' }, { id: 'three', title: 'Chat 3' }] });
+  await button.waitFor();
+  await mkdir(new URL('../test-results/', import.meta.url), { recursive: true });
+  for (const width of [320, 390]) for (const colorScheme of ['light', 'dark']) {
+    await page.setViewportSize({ width, height: 700 }); await page.emulateMedia({ colorScheme });
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    const box = await button.boundingBox(); assert.ok(box.x >= 0 && box.x + box.width <= width);
+    await page.screenshot({ path: fileURLToPath(new URL(`../test-results/desktop-${width}-${colorScheme}.png`, import.meta.url)) });
+  }
+  let failure; handlers.set('claude/desktop', () => failure ? { error: { message: failure } } : { result: {} });
+  await button.click();
+  await page.waitForFunction(() => /Claude desktop/.test(document.querySelector('#activity-text').textContent));
+  const { params } = requests.find(item => item.method === 'claude/desktop');
+  assert.deepEqual([params.notebookKey, params.chatId, params.chatGeneration], [alpha, 'main', 0]);
+  failure = 'Không mở được Claude desktop.'; await button.click();
+  await page.waitForFunction(() => /Không mở được Claude desktop/.test(document.querySelector('#error-text').textContent));
+  update({ busy: true });
+  await page.waitForFunction(() => document.querySelector('#open-claude-desktop').disabled);
+});
+
+test('the Claude desktop button stays hidden when the bridge cannot open the app', async t => {
+  const { page, states, emit } = await panel(t, messages(2), { providers: true, providerList: ['codex', 'claude'], projectChats: true });
+  const state = Object.assign(states.get(alpha), { provider: 'claude', projectDir: '/tmp/project' });
+  emit({ type: 'state', session: state });
+  await page.waitForFunction(() => !document.querySelector('#project-scope').hidden);
+  assert.equal(await page.locator('#open-claude-desktop').isVisible(), false);
 });

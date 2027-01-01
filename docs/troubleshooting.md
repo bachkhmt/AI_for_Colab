@@ -11,7 +11,10 @@
 | **Chưa đăng nhập** với Codex | Chạy `codex login` và `codex login status`, sau đó khởi động lại bridge. Với nhà cung cấp khác, xem [hướng dẫn đăng nhập](providers.md). |
 | Không đọc được danh sách MCP của Codex | Chạy `codex` trong Terminal để xem lỗi trong `config.toml`, hoặc cập nhật Codex CLI. Bridge không mở chat khi chưa chắc đã tắt được MCP server riêng của bạn. |
 | Có **Local** nhưng notebook chưa kết nối | Bấm **Kết nối notebook** và xem Colab có chờ xác nhận **Connect** không. Nếu hết thời gian, chọn **Thiết lập → Quyền kết nối Colab**, đặt **Local network access / Loopback network** thành **Allow**, rồi thử lại. |
+| Sidebar báo **Notebook đã ngắt lúc…** | Bấm **Kết nối notebook** ngay trong thông báo. Nếu vẫn muốn nhắn khi chưa có notebook, bấm gửi rồi chọn **Vẫn gửi**. Giờ và lý do của từng lần ngắt nằm ở các dòng `[notebook]` trong `.state/bridge.log`. |
 | Notebook không còn phản hồi | Bấm **Kết nối notebook** để tạo kết nối mới. |
+| Không thấy chat Claude của sidebar trong Claude desktop | Ứng dụng ẩn các phiên do chương trình khác tạo. Bấm **Mở chat trong Claude desktop** ở cuối thanh tab. Nếu không thấy nút, chạy `npm run restart:bridge` rồi tải lại tiện ích. Nếu ứng dụng không mở chat, hãy cập nhật Claude desktop. |
+| Chat Claude nằm dưới thư mục của Colab-Buddy trong Claude desktop | Chat đó được tạo trước khi chat Claude chạy trong thư mục dự án. Gửi thêm một tin nhắn từ sidebar, chờ trả lời rồi bấm lại nút mở. Bản mới nằm dưới đúng dự án; có thể lưu trữ bản cũ trong ứng dụng. |
 | Công thức trong notebook hiện ô vuông trên Mac | Colab trên macOS có thể không vẽ được chữ viết bằng `\mathcal`. Đổi thành `\mathscr`, ví dụ `$\mathscr{N}(\mu, \sigma^2)$`. |
 | Chrome không hiện Colab-Buddy | Kiểm tra tiện ích đã bật trong đúng hồ sơ Chrome. Mở notebook Colab trước khi bấm biểu tượng. |
 | Không tìm được `codex` hoặc `uv` | Mở lại terminal và kiểm tra bằng `which codex uv` (Windows: `where.exe codex.exe`, `where.exe uv.exe`). Nếu cài ở chỗ riêng, đặt [biến đường dẫn](installation.md#đường-dẫn-công-cụ-tùy-chỉnh). |

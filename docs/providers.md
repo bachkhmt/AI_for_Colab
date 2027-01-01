@@ -31,6 +31,7 @@ claude auth login
 Dùng `claude auth login --console` cho tài khoản Claude Console, tính phí theo API. Đăng nhập trong ứng dụng Claude trên máy tính không thay cho bước này. Sau khi cài CLI, khởi động lại bridge bằng `npm run restart:bridge`.
 
 - **Công cụ.** Claude chỉ có các công cụ của chat: hai công cụ notebook, thêm công cụ đọc dự án và lịch sử chuyển tiếp khi có. Công cụ có sẵn của Claude Code, MCP khác, plugin, hook, `CLAUDE.md` và bộ nhớ tự động không được nạp.
+- **Thư mục chạy.** Chat gắn dự án chạy trong thư mục dự án; chat khác chạy trong `.state/workspace/claude/`. Cấu hình, hook và MCP của dự án vẫn không được nạp. Có thể [mở chat trong Claude desktop](usage.md#mở-chat-trong-claude-desktop).
 - **Phiên.** Tiến trình rảnh 5 phút sẽ đóng và tự tiếp tục khi bạn nhắn tiếp. Claude Code xóa phiên cũ, mặc định sau 30 ngày; khi đó sidebar báo Claude bắt đầu ngữ cảnh mới.
 - **Output lớn.** Mỗi lần gọi công cụ trả tối đa 500.000 ký tự. Vượt mức này, Claude được yêu cầu đọc khoảng cell nhỏ hơn.
 - **Cấu hình.** `settings.json` cá nhân không được nạp, nên `apiKeyHelper` và `env` trong đó không có tác dụng. Các biến môi trường của bridge (`ANTHROPIC_API_KEY`, `ANTHROPIC_BASE_URL`, Bedrock, Vertex, Foundry) vẫn được dùng. Bridge do Chrome tự mở không nhận biến đặt trong shell profile.

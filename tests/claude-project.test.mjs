@@ -318,7 +318,7 @@ test('a Claude tab lists and copies Claude Code sessions, sends the copy once an
   const seen = await say('history');
   assert.equal(occurrences(seen, 'Earlier answer'), 1, 'the copy is sent with the first message only');
   assert.match(seen, /historical context only/);
-  const [launch] = (await readFile(path.join(sidebar.runtime(session).cwd, 'launches.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+  const [launch] = (await readFile(path.join(directory, 'launches.jsonl'), 'utf8')).trim().split('\n').map(line => JSON.parse(line));
   const value = name => launch.args[launch.args.indexOf(name) + 1];
   assert.match(value('--allowedTools'), /mcp__notebook__project_read_file/); assert.match(value('--system-prompt'), /CLAUDE\.md or AGENTS\.md/);
   assert.doesNotMatch(launch.args.join(' '), /Earlier/, 'chat text never reaches the command line');
@@ -346,7 +346,7 @@ test('a copied chat keeps its context across a bridge restart, a stop and a lost
   assert.deepEqual(second.errors, [], 'nothing was lost, so no warning');
   assert.equal(occurrences(await second.say('history'), 'Earlier answer'), 1, 'the second message adds no copy');
   const runtime = second.service.runtime(second.session);
-  await runtime.stopProcess(); await rm(path.join(runtime.cwd, `transcript-${second.session.threadId}.json`));
+  await runtime.stopProcess(); await rm(path.join(directory, `transcript-${second.session.threadId}.json`));
   assert.equal(occurrences(await second.say('history'), 'Earlier answer'), 1);
   assert.match(second.errors.join(), /chỉ còn đọc được phần đã chép/);
 });

@@ -52,6 +52,9 @@
         <span class="sr-only">Dự án</span>
         <code id="project-current"></code>
       </div>
+      <button id="open-claude-desktop" class="icon-button" title="Mở chat trong Claude desktop. Ở đó Claude không điều khiển notebook và dùng quyền của ứng dụng. Chỉ nhắn ở một nơi tại một thời điểm." aria-label="Mở chat trong Claude desktop" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 4h6v6M20 4l-9 9M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"/></svg>
+      </button>
     </div>
   </header>
 
@@ -137,6 +140,13 @@
         <span class="working-spinner" aria-hidden="true"></span>
         <span id="working-label" class="working-label" role="status"></span>
         <span id="working-time" class="working-time" aria-hidden="true"></span>
+      </div>
+      <div id="notebook-notice" class="notebook-notice" role="status" hidden>
+        <p id="notebook-notice-text"></p>
+        <div class="notebook-notice-actions">
+          <button id="notice-connect" type="button" class="secondary">Kết nối notebook</button>
+          <button id="notice-send" type="button" class="secondary" title="Trợ lý sẽ không đọc hay chạy được cell" hidden>Vẫn gửi</button>
+        </div>
       </div>
       <form id="chat-form" class="composer">
         <input id="file-picker" type="file" multiple hidden>
