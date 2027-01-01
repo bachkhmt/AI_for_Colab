@@ -3,7 +3,7 @@ import { constants } from 'node:fs';
 import { open, readdir, lstat, realpath } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import path from 'node:path';
-import { CHAT_LIMIT, MESSAGE_LIMIT, MESSAGE_TEXT_LIMIT, TEXT_LIMIT, TURN_LIMIT, clip } from './project-chat.mjs';
+import { CHAT_LIMIT, MESSAGE_LIMIT, MESSAGE_TEXT_LIMIT, TEXT_LIMIT, TURN_LIMIT, clip, isInheritedText } from './project-chat.mjs';
 import { previousClaudeProjectDirectory } from './claude-project-alias.mjs';
 
 // Claude Code has no command that lists its saved sessions, so this reads its transcript files.
@@ -78,6 +78,7 @@ async function withSession(file, read) {
   } finally { await handle?.close(); }
 }
 
+const isScripted = entry => Boolean(entry?.entrypoint?.startsWith?.('sdk'));
 const parseLines = buffer => buffer.toString('utf8').split('\n').map(parseLine).filter(Boolean);
 
 // Reads both ends of a session file, or returns null when it belongs to another project. The
@@ -89,10 +90,11 @@ async function readEdges(handle, size, directory, { boundSession = false, aliasD
   do { head = parseLines(await readRange(handle, 0, Math.min(size, length))); length *= 8; }
   while (!head.some(entry => entry.cwd) && length <= HEAD_LIMIT && length / 8 < size);
   const first = head.find(entry => entry.cwd);
-  // Scripted "claude -p" runs are left out, as in the CLI's own /resume list.
-  if (first?.entrypoint?.startsWith?.('sdk') && !boundSession) return null;
   const tail = size > EDGE_BYTES ? parseLines(await readRange(handle, size - EDGE_BYTES, EDGE_BYTES)) : [];
   const entries = [...head, ...tail];
+  // Scripted "claude -p" runs are left out, as in the CLI's own /resume list. The sidebar's chats look
+  // the same but have a name, which the CLI writes again at the end of the file as the chat grows.
+  if (isScripted(first) && !boundSession && !entries.some(entry => entry.type === 'custom-title')) return null;
   if (boundSession) return sameDirectory(first?.cwd, directory) || entries.some(entry => sameDirectory(entry.relocatedCwd, directory)) ? entries : null;
   // The encoded folder is still only a hint. A chat that started here stays listed after it
   // moves to a worktree, which can be deleted later. A chat from the associated old directory
@@ -139,7 +141,9 @@ function describe(entry) {
   }
   if (entry.type !== 'user') return { kind: 'other' };
   if (hasBlock(entry, 'tool_result')) return { kind: 'work' };
-  const origin = entry.origin?.kind, content = withoutReminders(messageText(entry));
+  const blocks = entry.message?.content;
+  const origin = entry.origin?.kind, content = withoutReminders(messageText(entry, Array.isArray(blocks)
+    ? blocks.filter(block => typeof block?.text !== 'string' || !isInheritedText(block.text)) : blocks));
   if (origin && origin !== 'human') return { kind: 'event' };
   if (entry.isMeta || entry.isCompactSummary) return { kind: 'other' };
   if (/^\[Request interrupted by user/.test(content)) return { kind: 'work' };
@@ -210,13 +214,15 @@ async function* entriesBackwards(handle, size) {
   }
 }
 
+const hasEntry = (file, matches) => withSession(file, async (handle, size) => {
+  for await (const block of entriesBackwards(handle, size)) if (block.some(matches)) return true;
+  return false;
+}).then(Boolean);
+
 // Whether the user, or the bridge, has given this session a name.
-export async function isClaudeSessionNamed(file) {
-  return Boolean(await withSession(file, async (handle, size) => {
-    for await (const block of entriesBackwards(handle, size)) if (block.some(entry => entry.type === 'custom-title')) return true;
-    return false;
-  }));
-}
+export const isClaudeSessionNamed = file => hasEntry(file, entry => entry.type === 'custom-title');
+// Whether the chat was also continued outside the sidebar, such as in Claude desktop.
+export const isClaudeSessionShared = file => hasEntry(file, entry => typeof entry.entrypoint === 'string' && !isScripted(entry));
 
 // Walks from the newest entry to its parents. A rewind leaves the abandoned branch in the file,
 // and a parent can be stored after its child, so file order alone is not the conversation.

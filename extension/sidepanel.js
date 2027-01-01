@@ -1077,7 +1077,7 @@ $('open-claude-desktop').addEventListener('click', async () => {
     $('error').hidden = true;
     await requestChat('claude/desktop', { notebookKey: key }, 40_000);
     // The app does not report back, so this says what was done, not that the chat is showing.
-    if (client === connection && notebook?.key === key) activity('Đã chuyển sang Claude desktop');
+    if (client === connection && notebook?.key === key) activity('Đã chuyển sang Claude desktop. Việc cần notebook thì nhắn ở đây.');
   } catch (err) { if (client === connection && notebook?.key === key) error(err.message); }
   finally { openingDesktop = false; updateControls(); }
 });

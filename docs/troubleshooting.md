@@ -14,6 +14,8 @@
 | Sidebar báo **Notebook đã ngắt lúc…** | Bấm **Kết nối notebook** ngay trong thông báo. Nếu vẫn muốn nhắn khi chưa có notebook, bấm gửi rồi chọn **Vẫn gửi**. Giờ và lý do của từng lần ngắt nằm ở các dòng `[notebook]` trong `.state/bridge.log`. |
 | Notebook không còn phản hồi | Bấm **Kết nối notebook** để tạo kết nối mới. |
 | Không thấy chat Claude của sidebar trong Claude desktop | Ứng dụng ẩn các phiên do chương trình khác tạo. Bấm **Mở chat trong Claude desktop** ở cuối thanh tab. Nếu không thấy nút, chạy `npm run restart:bridge` rồi tải lại tiện ích. Nếu ứng dụng không mở chat, hãy cập nhật Claude desktop. |
+| Claude nói mất quyền truy cập notebook sau khi nhắn trong Claude desktop | Trong ứng dụng, Claude không có công cụ notebook. Quay lại đúng tab chat trong sidebar, bấm **Kết nối notebook** rồi nhắn tiếp. Nếu Claude vẫn từ chối, chạy `npm run restart:bridge` để dùng bản bridge mới. |
+| Mở chat mới và không thấy chat Claude cũ | Bấm biểu tượng thư mục, chọn đúng dự án rồi chọn chat trong danh sách. Chat đang có tab mở lại tab đó. |
 | Chat Claude nằm dưới thư mục của Colab-Buddy trong Claude desktop | Chat đó được tạo trước khi chat Claude chạy trong thư mục dự án. Gửi thêm một tin nhắn từ sidebar, chờ trả lời rồi bấm lại nút mở. Bản mới nằm dưới đúng dự án; có thể lưu trữ bản cũ trong ứng dụng. |
 | Công thức trong notebook hiện ô vuông trên Mac | Colab trên macOS có thể không vẽ được chữ viết bằng `\mathcal`. Đổi thành `\mathscr`, ví dụ `$\mathscr{N}(\mu, \sigma^2)$`. |
 | Chrome không hiện Colab-Buddy | Kiểm tra tiện ích đã bật trong đúng hồ sơ Chrome. Mở notebook Colab trước khi bấm biểu tượng. |

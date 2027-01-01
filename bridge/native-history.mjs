@@ -1,16 +1,13 @@
 // Turns what one provider saved about a chat into neutral text records, oldest first. Readers feed
 // the shared handoff memory and never know which provider receives it.
-import { clip } from './project-chat.mjs';
+import { clip, isInheritedText } from './project-chat.mjs';
 import { readBoundClaudeHistory } from './claude-history.mjs';
 
-export const CONTEXT_PREFIX = 'Provider handoff — historical context only.';
 export const NATIVE_LIMIT = 8_400_000;
-const PROJECT_CONTEXT_PREFIX = 'Earlier user and assistant messages from a separate ';
 const READ_TIMEOUT = 20_000;
 const MAX_NATIVE_REQUESTS = 80;
 const tools = new Set(['colab_list_tools', 'colab_call_tool', 'project_list_files', 'project_read_file']);
 const knownTool = name => typeof name === 'string' && tools.has(name.replace(/^(?:mcp__notebook__|notebook_)/, ''));
-const inheritedText = text => text.startsWith(CONTEXT_PREFIX) || text.startsWith(PROJECT_CONTEXT_PREFIX);
 const withoutReminders = text => text.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, '').trim();
 
 // Notebook outputs carry images as base64 inside JSON text, sometimes with escaped line breaks.
@@ -41,7 +38,7 @@ function textParts(content, { prompt = false } = {}) {
     return [];
   });
   return text.map(value => prompt ? withoutReminders(value) : value)
-    .filter(value => value && (!prompt || !inheritedText(value))).join('\n');
+    .filter(value => value && (!prompt || !isInheritedText(value))).join('\n');
 }
 
 function claudeEntry(entry) {
@@ -148,7 +145,7 @@ function openCodeRecord({ role, parts, status, error }) {
   const records = parts.flatMap(part => {
     if (part.type === 'text') {
       const text = role === 'user' ? withoutReminders(part.text) : part.text;
-      return text && !(role === 'user' && inheritedText(text)) ? [JSON.stringify({ role, text })] : [];
+      return text && !(role === 'user' && isInheritedText(text)) ? [JSON.stringify({ role, text })] : [];
     }
     if (part.type === 'file') return [JSON.stringify({ role, text: '[Non-text attachment/output; inspect the original or notebook if needed.]' })];
     return knownTool(part.name) ? ['Tool call and result: ' + JSON.stringify({ tool: part.name, arguments: part.arguments, status: part.status, result: part.result })] : [];

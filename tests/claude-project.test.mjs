@@ -166,6 +166,16 @@ test('Claude Code sessions of one project are listed newest first with their own
   await assert.rejects(readClaudeTranscript(directory, uuid(3), { env }), /chưa có tin nhắn/);
 });
 
+test('a sidebar chat is listed by its name and copied without the text it was started with', async t => {
+  const { directory, env, save, read } = await history(t);
+  const chat = transcript(directory, { entrypoint: 'sdk-cli' });
+  chat.user([{ type: 'text', text: 'Earlier user and assistant messages from a separate Claude chat, provided as historical context only:\n[]' }, { type: 'text', text: 'First question' }]); chat.answer('First answer');
+  chat.user([{ type: 'text', text: '<system-reminder>\nBack in the sidebar\n</system-reminder>' }, { type: 'text', text: 'Next question' }], { entrypoint: 'claude-desktop' }); chat.answer('Next answer');
+  await save(1, [...chat.lines, { type: 'custom-title', customTitle: 'Untitled2 · First question' }]);
+  assert.deepEqual(await listClaudeChats(directory, { env }), [{ id: uuid(1), title: 'Untitled2 · First question' }]);
+  assert.deepEqual(await read(1), [['user', 'First question'], ['assistant', 'First answer'], ['user', 'Next question'], ['assistant', 'Next answer']]);
+});
+
 test('the session list is limited to the most recent chats', async t => {
   const { directory, env, save } = await history(t);
   for (let i = 1; i <= 30; i++) { const chat = transcript(directory); chat.user('Chat ' + i); await save(i, chat.lines, { time: i * 10 }); }
@@ -369,4 +379,24 @@ test('closed Claude project chats reopen in their own tab, even before the first
   await sidebar.createChat(session); await sidebar.closeChat(session, copied.chatId);
   ({ chats } = await sidebar.listProjectChats(session, { directory }, bound));
   assert.equal(chats[0].id, copied.chatId); assert.equal(chats[0].title, 'history');
+});
+
+test('a sidebar chat continued in Claude desktop is found again from a new tab', async t => {
+  const { directory, save, start } = await service(t);
+  const { service: sidebar, session, say } = await start();
+  await sidebar.selectProvider(session, 'claude');
+  await sidebar.openProjectChat(session, { directory }, bound);
+  await say('hello');
+  const first = session.chatId, sessionId = session.threadId;
+  const chat = transcript(directory, { entrypoint: 'sdk-cli' }); chat.user('hello'); chat.answer('Hello from Claude');
+  const file = await save(2, [...chat.lines, { type: 'custom-title', customTitle: 'Notebook · hello' }]);
+  await rename(file, path.join(path.dirname(file), sessionId + '.jsonl'));
+  const listed = async () => (await sidebar.listProjectChats(session, { directory }, bound)).chats.filter(item => /hello/.test(item.title));
+  const expected = { id: sessionId, title: 'Notebook · hello', tabId: first, tabTitle: 'Chat 1' };
+  assert.deepEqual(await listed(), [expected], 'the open chat');
+  await sidebar.createChat(session);
+  assert.deepEqual(await listed(), [expected], 'another tab');
+  assert.equal((await sidebar.openProjectChat(session, { directory, sourceThreadId: sessionId }, bound)).chatId, first, 'it opens its own tab, not a copy');
+  await sidebar.closeChat(session, first);
+  assert.deepEqual(await listed(), [{ id: first, title: 'hello', hidden: true, tabId: first, tabTitle: 'Chat 1' }], 'a closed chat is listed once');
 });

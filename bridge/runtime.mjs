@@ -25,7 +25,7 @@ import {
 } from './python-env.mjs';
 import { createHash } from 'node:crypto';
 import { resolveMacExecutable } from './executables.mjs';
-import { checkProjectDirectory, clip, listProjectChats, projectCodexConfig, projectDirectory, projectTools, readProjectTool, readProjectTranscript, untrustedProjects } from './project-chat.mjs';
+import { PROJECT_CONTEXT_PREFIX, checkProjectDirectory, clip, listProjectChats, projectCodexConfig, projectDirectory, projectTools, readProjectTool, readProjectTranscript, untrustedProjects } from './project-chat.mjs';
 import { claudeConfigDirectory, findClaudeSession, isClaudeSessionNamed, listClaudeChats, readClaudeTranscript } from './claude-history.mjs';
 import { copyHandoffMessages, recordTurnOutcome, createHandoff, handoffContext, handoffTools, isHandoffTool, callHandoffTool } from './handoff.mjs';
 
@@ -563,12 +563,22 @@ export class SidebarService extends EventEmitter {
     const projectDir = await projectDirectory(directory);
     checkBinding();
     if (this.projectProvider(session) === 'claude') {
-      const chats = [...await this.hiddenClaudeChats(session, projectDir), ...await listClaudeChats(projectDir, this.claudeHistoryOptions)];
+      const closed = await this.hiddenClaudeChats(session, projectDir);
+      // A closed tab is already listed by its tab ID.
+      const closedIds = new Set((session.hiddenChatTabs || []).filter(item => closed.some(chat => chat.id === item.id)).map(item => item.threadId));
+      const chats = (await listClaudeChats(projectDir, this.claudeHistoryOptions)).filter(chat => !closedIds.has(chat.id));
+      await this.markOpenChats(session, chats);
       checkBinding();
-      return { projectDir, chats };
+      return { projectDir, chats: [...closed, ...chats] };
     }
     const chats = await listProjectChats(this.codex, projectDir);
     checkBinding();
+    await this.markOpenChats(session, chats);
+    return { projectDir, chats };
+  }
+
+  // Choosing a chat that already has a tab in this notebook opens that tab instead of a copy.
+  async markOpenChats(session, chats) {
     const inactive = new Map();
     for (const tab of session.chatTabs || []) {
       if (tab.id !== session.chatId) inactive.set(tab.id, await this.archivedThreadId(session, tab.id));
@@ -584,10 +594,8 @@ export class SidebarService extends EventEmitter {
       const hidden = (session.hiddenChatTabs || []).find(item => item.threadId === chat.id);
       if (hidden) Object.assign(chat, { hidden: true, tabId: hidden.id, tabTitle: hidden.title });
     }
-    return { projectDir, chats };
   }
 
-  // Claude Code marks sidebar chats as scripted, so the project's session list leaves them out.
   // Closed ones are listed from the bridge's history, by tab ID: a copied chat that was never
   // sent has no session yet.
   async hiddenClaudeChats(session, projectDir) {
@@ -1049,7 +1057,7 @@ export class SidebarService extends EventEmitter {
     // Represent copied text as context, never as fresh instructions or tool calls.
     const imported = project && !session.handoff ? session.messages.filter(message => message.imported).map(({ role, text }) => ({ role, text })) : [];
     const importedContext = session.handoff ? handoffContext(session.handoff) : imported.length
-      ? `Earlier user and assistant messages from a separate ${PROVIDERS[this.provider(session)]} chat, provided as historical context only:\n${JSON.stringify(imported)}` : undefined;
+      ? `${PROJECT_CONTEXT_PREFIX}${PROVIDERS[this.provider(session)]} chat, provided as historical context only:\n${JSON.stringify(imported)}` : undefined;
     const workspace = path.join(this.stateDir, 'workspace');
     const claude = this.provider(session) === 'claude', origin = claude && project ? await this.privateClaudeSession(session) : null;
     const params = {

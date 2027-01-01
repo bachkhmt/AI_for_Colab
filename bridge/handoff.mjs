@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { fold, makeBrief } from './brief.mjs';
-import { clip } from './project-chat.mjs';
-import { CONTEXT_PREFIX, NATIVE_LIMIT, readNativeHistory } from './native-history.mjs';
+import { CONTEXT_PREFIX, clip } from './project-chat.mjs';
+import { NATIVE_LIMIT, readNativeHistory } from './native-history.mjs';
 
 // The shared memory between providers: neutral text pages made from the sidebar's own record and,
 // when available, the source's native history. Nothing here depends on which provider is involved.

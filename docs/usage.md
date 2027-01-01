@@ -67,7 +67,7 @@ Chrome gửi âm thanh tới dịch vụ của Google. Xem [dữ liệu giọng 
 Bấm biểu tượng thư mục ở đầu sidebar, chọn **Duyệt…** hoặc dán đường dẫn tuyệt đối, rồi chọn:
 
 - **Chat mới trong dự án** để mở chat gắn với thư mục đó.
-- Một chat có sẵn trong danh sách. Tab Claude liệt kê các phiên Claude Code; tab Codex và OpenCode liệt kê các chat Codex. Sidebar chép văn bản từ tối đa 12 lượt đã hoàn tất; chat gốc giữ nguyên.
+- Một chat có sẵn trong danh sách. Tab Claude liệt kê các phiên Claude Code, gồm cả chat của sidebar chạy trong thư mục đó; tab Codex và OpenCode liệt kê các chat Codex. Chat đã có tab trong notebook này mở lại đúng tab cũ. Với chat khác, sidebar chép văn bản từ tối đa 12 lượt đã hoàn tất; chat gốc giữ nguyên.
 
 Trợ lý đọc được file văn bản UTF-8 tối đa 64 KiB trong thư mục, không ghi được. File chứa thông tin đăng nhập bị từ chối và khóa trong file khác được che; xem [phạm vi bảo vệ](privacy.md#chat-trong-dự-án). Không chọn được thư mục home, thư mục gốc hoặc thư mục như `~/.ssh`.
 
@@ -78,7 +78,7 @@ Chat dự án mới của Claude chạy ngay trong thư mục bạn chọn, như
 Claude desktop không tự hiện các chat do sidebar tạo. Khi chat Claude đã có câu trả lời, bấm biểu tượng mũi tên ở cuối thanh tab (**Mở chat trong Claude desktop**) để tiếp tục cùng phiên đó trong ứng dụng. Nút này có trên macOS và Windows, kể cả với chat không gắn dự án.
 
 - Chat hiện dưới đúng thư mục dự án bạn đã chọn khi mở, với tên gồm tên notebook và tin nhắn đầu tiên. Chat tạo trước bản cập nhật cần thêm một tin nhắn để chuyển thư mục rồi mới mở được.
-- Trong Claude desktop, Claude không điều khiển được notebook và dùng công cụ, quyền của ứng dụng đó thay cho giới hạn của sidebar.
+- Trong Claude desktop, Claude không điều khiển được notebook và dùng công cụ, quyền của ứng dụng đó thay cho giới hạn của sidebar. Để làm việc với notebook, nhắn tiếp ở đúng tab chat trong sidebar; bridge báo cho Claude biết công cụ notebook đã có lại.
 - Chỉ nhắn ở một nơi tại một thời điểm. Nhắn ở cả hai nơi cùng lúc có thể làm lịch sử bị tách nhánh.
 - Tin nhắn gửi trong Claude desktop không hiện ở sidebar.
 

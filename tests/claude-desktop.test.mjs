@@ -319,3 +319,26 @@ test('the desktop link only ever holds a session ID, and a failed launch says wh
   }
   await assert.rejects(openClaudeDesktop(id, { platform: 'darwin', timeoutMs: 50, command: () => ({ command: process.execPath, args: ['-e', 'setInterval(() => {}, 1000)'] }) }), /Cài hoặc cập nhật/);
 });
+
+test('a chat that was continued in Claude desktop is told that it has the notebook again', async t => {
+  const { directory, record, start } = await setup(t);
+  const { service, session, say } = await start();
+  await service.openProjectChat(session, { directory }, bound);
+  await say('hello');
+  const restart = async () => { await service.runtime(session).stopProcess(); return say('history'); };
+  const file = await record(directory, session.threadId);
+  assert.doesNotMatch(await restart(), /system-reminder/, 'a chat that stayed in the sidebar needs no note');
+  // The app adds its own guidance and tool list to the same session.
+  await writeFile(file, (await readFile(file, 'utf8')) + JSON.stringify({ type: 'user', uuid: 'u2', parentUuid: 'a1', cwd: directory, entrypoint: 'claude-desktop', message: { role: 'user', content: 'Asked in the app' } }) + '\n');
+  const seen = await restart();
+  assert.match(seen, /<system-reminder>\nThis conversation is back in the Colab sidebar[\s\S]*mcp__notebook__colab_call_tool[\s\S]*<\/system-reminder>\|history$/);
+  assert.equal(await say('history'), seen + '|history', 'once for each process');
+  assert.ok(!session.messages.some(message => message.role === 'user' && /system-reminder/.test(message.text)), 'the user does not see it');
+});
+
+test('a chat that moves into its project keeps the note about Claude desktop', async t => {
+  const setupResult = await setup(t);
+  const { file, before, say } = await oldChat(setupResult);
+  await writeFile(file, before.replaceAll('"sdk-cli"', '"claude-desktop"'));
+  assert.match(await say('history'), /back in the Colab sidebar[\s\S]*\|history$/);
+});

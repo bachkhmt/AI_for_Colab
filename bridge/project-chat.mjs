@@ -6,6 +6,11 @@ import path from 'node:path';
 import { hasPrivateKey, isSecretDirectory, isSecretFile, redactSecrets } from './secrets.mjs';
 
 // Limits for listing and copying earlier chats, shared by every provider.
+// Text that the bridge puts before a prompt when a chat starts from another one. It is not the user's.
+export const CONTEXT_PREFIX = 'Provider handoff — historical context only.';
+export const PROJECT_CONTEXT_PREFIX = 'Earlier user and assistant messages from a separate ';
+export const isInheritedText = text => text.startsWith(CONTEXT_PREFIX) || text.startsWith(PROJECT_CONTEXT_PREFIX);
+
 export const CHAT_LIMIT = 24;
 export const TURN_LIMIT = 12;
 export const TEXT_LIMIT = 48_000;

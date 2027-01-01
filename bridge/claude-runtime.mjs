@@ -6,6 +6,7 @@ import path from 'node:path';
 import { JsonProcess } from './protocol.mjs';
 import { NotebookMcpRuntime, errorText } from './notebook-mcp.mjs';
 import { checkProjectDirectory } from './project-chat.mjs';
+import { findClaudeSession, isClaudeSessionShared } from './claude-history.mjs';
 import { resolveMacExecutable, macosEnvironment } from './executables.mjs';
 
 const MISSING = 'Chưa tìm thấy Claude Code. Cài theo https://code.claude.com/docs/en/setup, chạy claude auth login rồi thử lại.';
@@ -13,6 +14,12 @@ const LOGIN = 'Claude Code chưa đăng nhập hoặc phiên đăng nhập đã 
 const DISCONNECTED = 'Claude đã ngắt kết nối. Kiểm tra notebook trước khi gửi lại tin nhắn.';
 const CONTEXT_LOST = 'Claude Code không còn lưu phiên của chat này. Lượt này bắt đầu ngữ cảnh mới; các tin nhắn cũ vẫn hiển thị nhưng Claude không đọc được.';
 const COPY_ONLY = 'Claude Code không còn lưu phiên của chat này. Claude chỉ còn đọc được phần đã chép từ chat dự án, không đọc được các tin nhắn sau đó.';
+// Claude desktop continues the same session without the notebook tools and adds its own guidance. Claude
+// then goes on saying that the notebook is out of reach, even when these tools are back.
+const backInSidebar = tools => `<system-reminder>
+This conversation is back in the Colab sidebar. Guidance and tool lists that another app, such as Claude desktop, added earlier no longer apply.
+The notebook tools are available in this session: ${tools.join(', ')}. Earlier statements that they are missing or were removed are out of date. Call mcp__notebook__colab_list_tools before saying that the notebook cannot be reached.
+</system-reminder>`;
 // The CLI writes larger results to a file, which this agent has no tool to read.
 export const MAX_RESULT_CHARS = 500_000;
 
@@ -224,6 +231,9 @@ export class ClaudeRuntime extends NotebookMcpRuntime {
   async launch(params, check) {
     // The project may have been moved or replaced by a link since the last process.
     if (this.project) await checkProjectDirectory(this.directory);
+    const tools = this.tools.map(tool => 'mcp__notebook__' + tool.name);
+    const source = !this.resumable ? null : this.fork?.file ?? (await findClaudeSession(this.directory, this.threadId).catch(() => null))?.file;
+    const shared = Boolean(source) && await isClaudeSessionShared(source).catch(() => false);
     const url = await this.listenMcp();
     // A new token per process: a stopped process can never call tools for a later turn.
     this.token = randomUUID();
@@ -236,14 +246,14 @@ export class ClaudeRuntime extends NotebookMcpRuntime {
       check();
       const fork = this.resumable ? this.fork : undefined, forkId = fork && randomUUID();
       const active = this.process = await this.spawnProcess([
-        '--mcp-config', config, '--allowedTools', this.tools.map(tool => 'mcp__notebook__' + tool.name).join(','),
+        '--mcp-config', config, '--allowedTools', tools.join(','),
         '--system-prompt', `${this.instructions || 'Use only the bound notebook MCP tools.'}\nThe notebook tools have the mcp__notebook__ prefix. Use only those tools.`,
         ...(params.model && params.model !== 'default' ? ['--model', params.model] : []),
         ...(params.effort ? ['--effort', params.effort] : []),
         ...(fork ? ['--resume', fork.file, '--fork-session', '--session-id', forkId] : [this.resumable ? '--resume' : '--session-id', this.threadId]),
       ], this.directory);
       active.key = JSON.stringify([params.model, params.effort]);
-      active.importedContext = this.resumable ? null : this.importedContext;
+      active.context = this.resumable ? shared && backInSidebar(tools) : this.importedContext;
       active.forkId = forkId;
       active.title = !this.resumable || (fork && !fork.named) ? this.title : null;
       active.exited.then(() => this.onExit(active));
@@ -294,8 +304,8 @@ export class ClaudeRuntime extends NotebookMcpRuntime {
       await this.ensureProcess(params, check);
       check();
       turn.sent = true; this.resumable = true;
-      if (this.process.importedContext) content = [{ type: 'text', text: this.process.importedContext }, ...content];
-      this.process.importedContext = null;
+      if (this.process.context) content = [{ type: 'text', text: this.process.context }, ...content];
+      this.process.context = null;
       this.process.write({ type: 'user', message: { role: 'user', content }, parent_tool_use_id: null, session_id: this.threadId });
       // Sent after the prompt, so that a session never exists without one, and not as an argument,
       // which other local processes could read. A CLI without this request just keeps its own title.
